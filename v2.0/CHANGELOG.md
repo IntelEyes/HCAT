@@ -37,4 +37,4 @@ First public release.
 - Vulnerability checks paired with exploitation-attempt evidence.
 - Reports in PDF, HTML, CSV and text with reasoning, ATT&CK mapping, recommended actions, a UTC timeline,
   and a correlation engine (risk score, attack narrative, probable initial access, vulnerability chains).
-- Fleet merger (`hca-merge.py`) and field guide (`docs/HCAT-Field-Guide.docx`).
+- Fleet merger (`hca-merge.py`) and field guide (`docs/HCAT-v2.0-Field-Guide.docx`).
