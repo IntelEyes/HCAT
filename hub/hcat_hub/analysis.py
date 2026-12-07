@@ -891,6 +891,11 @@ def response_plan(c, status, att, users, pers, files, rc, net, missing):
 
 def forensics(c, missing):
     src = c.s.q("SELECT path,kind,sha256,size,ingested,records,note FROM sources ORDER BY ingested")
+    try:
+        from .deploy import coverage
+        cov = [r for r in coverage(c.s) if r["deployment"] != "not in target list"]
+    except Exception:
+        cov = []
     counts = {t: c.s.q("SELECT COUNT(*) n FROM %s" % t)[0]["n"] for t in ("hosts", "findings", "events", "flows", "dns", "http", "alerts", "files", "chains")}
     return {"standard": "NIST SP 800-86 forensic process (collection, examination, analysis, reporting)",
             "collection": {"sources": src, "note": "Each source is recorded with its SHA-256 at ingest. Host archives carry their own SHA256SUMS. Archives are read in memory and never extracted."},
@@ -901,7 +906,10 @@ def forensics(c, missing):
                          "Infection order: earliest high-confidence activity per host, parent chosen as the earliest inbound edge from an attacker or already compromised node",
                          "Attack paths: time-respecting walk from attacker nodes over correlated edges",
                          "Files: static analysis of headers, imports, strings and entropy, mapped to capabilities and a likely purpose; execution evidence from Prefetch, BAM, Sysmon, audit and process data"],
-            "gaps": ["No host data for: %s" % ", ".join(missing[:30])] if missing else [],
+            "coverage": cov,
+            "gaps": (["No host data for: %s" % ", ".join(missing[:30])] if missing else []) +
+                    (["Targets without a host report: %s" % ", ".join(r["target"] for r in cov if not r["report"].startswith("received"))[:600]]
+                     if any(not r["report"].startswith("received") for r in cov) else []),
             "limitations": ["File system times can be altered (timestomping); such events are marked LOW and are not used to set first activity.",
                             "Network-only evidence shows connections, not intent; edges from flows alone are rated medium.",
                             "Conclusions depend on the data supplied; absent logs mean absent evidence, not absent activity."]}

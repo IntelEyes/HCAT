@@ -307,6 +307,9 @@ def html_report(A, G, path, online):
     o.append('<section class="tab" id="forensics"><div class="card"><h2>Forensic process</h2><p>%s</p><h3>Collection and chain of custody</h3><p class="muted">%s</p>%s'
              % (E(fx["standard"]), E(fx["collection"]["note"]), table("t-src", ["Source", "Kind", "SHA-256", "Bytes", "Ingested (UTC)", "Records", "Note"],
                 [['<span class="mono">%s</span>' % E(s["path"]), E(s["kind"]), '<span class="mono">%s</span>' % E(s["sha256"]), E(s["size"]), E(s["ingested"]), E(s["records"]), E(s["note"])] for s in fx["collection"]["sources"]])))
+    if fx.get("coverage"):
+        o.append("<h3>Collection coverage</h3>" + table("t-cov", ["Target", "Address", "OS", "Zone", "Deployment", "Host report", "Note"],
+                 [[E(x["target"]), E(x["address"]), E(x["os"]), E(x["zone"]), E(x["deployment"]), E(x["report"]), E(x["message"])] for x in fx["coverage"]], False))
     o.append("<h3>Examination</h3>%s<h3>Analysis methods</h3><ul>%s</ul><h3>Gaps</h3><ul>%s</ul><h3>Limitations</h3><ul>%s</ul></div></section>" % (
         table("t-rec", ["Record type", "Count"], [[E(k), E(v)] for k, v in fx["examination"]["records"].items()], False),
         "".join("<li>%s</li>" % E(m) for m in fx["analysis"]), "".join("<li>%s</li>" % E(m) for m in fx["gaps"]) or "<li>None recorded.</li>", "".join("<li>%s</li>" % E(m) for m in fx["limitations"])))

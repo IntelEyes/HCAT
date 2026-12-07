@@ -47,14 +47,45 @@ The launcher re-runs with sudo, checks bash and free space, and repairs Windows 
 | Windows | Linux | Effect |
 |---|---|---|
 | `-CollectSamples` | `-s` | Keep neutralised copies of suspicious executables and scripts (XOR 0x5A after an `HCATSMP1` header; 20 MB each, 200 MB total; credential stores and package-owned files are never copied) |
-| `-UploadUrl URL -UploadToken T` | `-u URL -t T` | Send the archive to HCAT Hub when finished |
+| `-UploadUrl URL -UploadToken T` | `-u URL -t T` | Send the archive to HCAT Hub when finished. Also read from `HCA_HUB_URL`/`HCA_UPLOAD_TOKEN` or `hcat-hub.conf` next to the script (preferred: keeps the token off the command line) |
 
 Every run now also writes `raw/hub/` (host facts, logons, events, connections, processes as JSON lines) and
 `raw/files/files.jsonl` (a dossier per suspicious file: hashes, type, compile time, signer, imports, capabilities,
 inferred purpose with reasoning, and execution evidence from Prefetch, BAM, Sysmon/4688, auditd, running processes,
 shell history and persistence references).
 
-**Many hosts:** use HCAT Hub (below). The v1 merger `hca-merge.py` is still included.
+**Many hosts:** deploy from HCAT Hub (next section). The v1 merger `hca-merge.py` is still included.
+
+## Deploying across the estate
+
+HCAT deploys itself; no agents and no other tools are needed. Pick per zone:
+
+| Situation | How | Host needs a route to the hub? |
+|---|---|---|
+| Linux/Unix, and Windows with the OpenSSH server | `hcat-hub.py deploy`: the hub copies the script over SSH, runs it as root or administrator, copies the archive back into the case | No (the hub reaches the host) |
+| Windows fleet (WinRM or admin shares) | `Deploy-HCA.ps1` from any Windows admin PC: WinRM in parallel, or SMB with a one-time SYSTEM task when WinRM is off; fetches the zips and uploads them | No (the admin PC uploads) |
+| Hand to system owners or a software distribution system | Collection bundle (`HCAT-collect.zip` from the dashboard or `hcat-hub.py bundle`): launchers read `hcat-hub.conf` and upload when done | Yes |
+| One-off host, copy and paste | Bootstrap one-liner from the dashboard's Collection page: downloads the script from the hub, checks its SHA-256, runs it, uploads | Yes |
+| Isolated or air-gapped zone | Bundle on USB; bring archives back and upload them or run the hub standalone in that zone | No |
+
+```bash
+python3 hub/hcat-hub.py targets ./case hosts.csv        # name,address,os,user,port,zone,note (or one host per line)
+python3 hub/hcat-hub.py deploy  ./case --key ~/.ssh/ir_key --user root --parallel 10 --days 30 --only-missing
+python3 hub/hcat-hub.py deploy  ./case dmz --samples     # one zone, with neutralised samples
+python3 hub/hcat-hub.py coverage ./case                 # targets, deployment state, reports received
+python3 hub/hcat-hub.py bundle  ./case --url https://hub.example:8765 -o HCAT-collect.zip
+```
+```powershell
+# On a Windows admin PC, in the extracted bundle folder (elevated):
+.\Deploy-HCA.ps1 -ComputerName (Get-Content .\hosts.txt) -ThrottleLimit 20
+.\Deploy-HCA.ps1 -TargetFile .\targets.csv -Method SMB -Credential (Get-Credential)
+```
+SSH deployment uses key authentication only (non-root users need passwordless sudo for the run), accepts new host
+keys but refuses changed ones (or pass `--known-hosts`), and passes the hub token on standard input so it never
+appears in a process list. Each run leaves its results folder on the host as a second copy unless `--cleanup` or
+`-Cleanup` is given; the script copy is always removed. The SMB method creates a one-time scheduled task named
+`HCAT-<id>` that is deleted afterwards (Security events 4698/4699); tell the SOC before using it. The hub's
+Collection page and the Forensics tab show coverage, including hosts seen in network data that have not been assessed.
 
 ## HCAT Hub (multi-host and network correlation)
 
@@ -165,6 +196,7 @@ Types: `ip`, `cidr`, `domain`, `sha256`, `name` (regex on full path), `string` (
 | Path | Purpose |
 |---|---|
 | `Run-HCA.cmd`, `hca-windows.ps1`, `Sign-HCA.ps1` | Windows launcher, assessment script, signing helper |
+| `Deploy-HCA.ps1` | Windows fleet deployment over WinRM or SMB, with upload to HCAT Hub |
 | `run-hca.sh`, `hca-linux.sh` | Linux launcher and assessment script |
 | `hca-iocs.csv` | Built-in indicator set (editable copy) |
 | `hca-merge.py` | Fleet merger (v1) |

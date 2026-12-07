@@ -20,7 +20,9 @@
 #      -s  also collect neutralised copies of suspicious files (XOR-encoded,
 #          max 20 MB each and 200 MB in total; credential files are never copied)
 #      -u  HCAT Hub upload URL, e.g. https://hub:8765/api/upload (off by default)
-#      -t  HCAT Hub token for -u
+#      -t  HCAT Hub token for -u (better: set HCA_UPLOAD_TOKEN, or put HUB_URL and
+#          HUB_TOKEN in hcat-hub.conf next to the script; the hub's collection
+#          bundle includes one)
 #
 #  Output: HCA_<host>_<UTC time>.tar.gz with report.pdf, report.html,
 #  findings.csv (with reasoning and ATT&CK mapping), timeline.csv, report.txt
@@ -39,6 +41,14 @@ while getopts "d:o:w:y:i:qsu:t:h" opt; do
   esac
 done
 [[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "-d must be a number"; exit 1; }
+# HCAT Hub settings: -u/-t, then environment (set by run-hca.sh or the hub), then hcat-hub.conf next to the script.
+# The conf file is parsed as KEY=VALUE text, never executed. Prefer the environment for the token: -t shows in 'ps'.
+HUBCONF="$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/hcat-hub.conf"
+confval() { [[ -f "$HUBCONF" ]] && sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$HUBCONF" | tr -d '\r"' | head -1; }
+[[ -z "$UPURL" ]] && UPURL="${HCA_HUB_URL:-$(confval HUB_URL)}"
+[[ -z "$UPTOKEN" ]] && UPTOKEN="${HCA_UPLOAD_TOKEN:-$(confval HUB_TOKEN)}"
+UPINSECURE="${HCA_HUB_INSECURE:-$(confval HUB_INSECURE)}"
+[[ "$SAMPLES" -eq 0 && "$(confval COLLECT_SAMPLES)" == "1" ]] && SAMPLES=1
 
 HOST="$(hostname 2>/dev/null || uname -n)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -664,9 +674,9 @@ say "Send to your incident handler: $OUT.tar.gz  (sha256 $(sha256sum "$OUT.tar.g
 if [[ -n "$UPURL" ]]; then
   say "Uploading $(basename "$OUT").tar.gz to HCAT Hub"
   if HAVE curl; then
-    curl -sS --fail -k -H "Authorization: Bearer $UPTOKEN" --data-binary @"$OUT.tar.gz" "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
+    printf 'header = "Authorization: Bearer %s"\n' "$UPTOKEN" | curl -sS --fail $([[ "$UPINSECURE" == "1" ]] && echo -k) -K - -o /dev/null --data-binary @"$OUT.tar.gz" "$UPURL?name=$(basename "$OUT").tar.gz" 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
   elif HAVE wget; then
-    wget -q --no-check-certificate --header="Authorization: Bearer $UPTOKEN" --post-file="$OUT.tar.gz" -O - "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
+    wget -q $([[ "$UPINSECURE" == "1" ]] && echo --no-check-certificate) --header="Authorization: Bearer $UPTOKEN" --post-file="$OUT.tar.gz" -O /dev/null "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
   else
     say "   neither curl nor wget found: copy the archive to the hub by hand"
   fi

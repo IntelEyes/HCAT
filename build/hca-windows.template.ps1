@@ -20,7 +20,9 @@
    -CollectSamples  also keep neutralised copies of suspicious files (XOR-encoded,
              max 20 MB each, 200 MB in total; credential stores are never copied)
    -UploadUrl / -UploadToken  send the zip to HCAT Hub when done (off by default);
-             add -UploadInsecure only for a hub with a self-signed certificate
+             add -UploadInsecure only for a hub with a self-signed certificate.
+             The same settings are read from HCA_HUB_URL / HCA_UPLOAD_TOKEN or from
+             hcat-hub.conf next to the script (included in the hub's collection bundle)
 
  Output: HCA_<host>_<UTC time>.zip containing report.pdf, report.html,
  findings.csv (with reasoning and ATT&CK mapping), timeline.csv, report.txt
@@ -44,6 +46,19 @@ if ($PSVersionTable.PSVersion.Major -lt 3) { Write-Host 'HCA needs PowerShell 3.
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Host "PowerShell is in $($ExecutionContext.SessionState.LanguageMode) mode (AppLocker/WDAC). HCA cannot run like this. Ask the platform team to sign hca-windows.ps1 with a trusted code-signing certificate (see Sign-HCA.ps1) or allow it by hash, then run again." -ForegroundColor Red; exit 3 }
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
+# HCAT Hub settings: parameters first, then environment, then hcat-hub.conf next to the script (read as text, never executed)
+$HubConf = @{}
+foreach ($d in @($PSScriptRoot, $(if ($env:HCA) { Split-Path -Parent $env:HCA }))) {
+  if ($d -and (Test-Path -LiteralPath (Join-Path $d 'hcat-hub.conf'))) {
+    foreach ($l in (Get-Content -LiteralPath (Join-Path $d 'hcat-hub.conf'))) { if ($l -match '^\s*([A-Z_]+)\s*=\s*"?([^"]*)"?\s*$') { $HubConf[$Matches[1]] = $Matches[2] } }
+    $HubConf['_dir'] = $d; break
+  }
+}
+if (-not $UploadUrl) { $UploadUrl = $(if ($env:HCA_HUB_URL) { $env:HCA_HUB_URL } else { [string]$HubConf['HUB_URL'] }) }
+if (-not $UploadToken) { $UploadToken = $(if ($env:HCA_UPLOAD_TOKEN) { $env:HCA_UPLOAD_TOKEN } else { [string]$HubConf['HUB_TOKEN'] }) }
+if (-not $UploadInsecure -and ($env:HCA_HUB_INSECURE -eq '1' -or $HubConf['HUB_INSECURE'] -eq '1')) { $UploadInsecure = [switch]$true }
+if (-not $CollectSamples -and $HubConf['COLLECT_SAMPLES'] -eq '1') { $CollectSamples = [switch]$true }
+if (-not $IocFile -and $HubConf['IOC_FILE'] -and (Test-Path -LiteralPath (Join-Path $HubConf['_dir'] $HubConf['IOC_FILE']))) { $IocFile = Join-Path $HubConf['_dir'] $HubConf['IOC_FILE'] }
 $Version = '2.0'
 $HostName = $env:COMPUTERNAME
 $Stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')

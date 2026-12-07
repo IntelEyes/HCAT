@@ -35,6 +35,36 @@ class Parsers(unittest.TestCase):
             self.assertTrue(rows[0][1].get("ts", "").startswith("2026-11-03"), "%s: bad time %r" % (name, rows[0][1].get("ts")))
 
 
+class Deployment(unittest.TestCase):
+    def test_targets_bundle_bootstrap(self):
+        import zipfile, io
+        from hcat_hub.store import Store
+        from hcat_hub import deploy
+        tmp = tempfile.mkdtemp()
+        try:
+            s = Store(os.path.join(tmp, "case"))
+            tf = os.path.join(tmp, "t.csv")
+            with open(tf, "w") as fh:
+                fh.write("name,address,os,user,port,zone\nweb01,10.0.0.5,linux,root,22,dmz\nbad;name,1.2.3.4,linux,root,22,x\nwin01,,windows,,,core\n")
+            self.assertEqual(deploy.import_targets(s, tf, log=lambda m: None), 2)
+            cov = deploy.coverage(s)
+            self.assertEqual({r["target"] for r in cov}, {"web01", "win01"})
+            z = zipfile.ZipFile(io.BytesIO(deploy.bundle(s, "https://hub.example:8765", "tok", True)))
+            conf = z.read("HCAT-collect/hcat-hub.conf").decode()
+            self.assertIn("HUB_URL=https://hub.example:8765/api/upload", conf)
+            self.assertIn("HUB_TOKEN=tok", conf)
+            self.assertIn("HCAT-collect/hca-linux.sh", z.namelist())
+            b = deploy.bootstrap_linux("https://hub.example:8765", "tok", True, 7)
+            self.assertIn("sha256sum -c", b)
+            self.assertIn("Bearer %s", b)
+            self.assertIn("-k -K -", b)
+            w = deploy.bootstrap_windows("https://hub.example:8765", "tok", False, 7, True)
+            self.assertIn("Get-FileHash", w)
+            self.assertIn("-CollectSamples", w)
+        finally:
+            shutil.rmtree(tmp)
+
+
 class EndToEnd(unittest.TestCase):
     def test_synthetic_case(self):
         tmp = tempfile.mkdtemp()

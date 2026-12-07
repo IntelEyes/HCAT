@@ -16,6 +16,9 @@
   - Optional online enrichment (off by default; public IPs and hashes only).
 - Host scripts: structured hub exports, file dossiers with static analysis and execution evidence, optional
   neutralised sample collection (`-CollectSamples` / `-s`) and optional upload (`-UploadUrl` / `-u`).
+- Native deployment: `hcat-hub.py deploy` (SSH push and pull, parallel, per-zone, only-missing), `Deploy-HCA.ps1`
+  (Windows fleets over WinRM or SMB with a one-time task), collection bundles with `hcat-hub.conf`, bootstrap
+  one-liners with checksum verification, target lists and coverage tracking in the dashboard and report.
 - Host scripts no longer report their own earlier output folders or HCAT Hub files as indicators.
 
 ## 1.0 (2026-12-07)

@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS files(host TEXT, path TEXT, sha256 TEXT, size INTEGER
   compiled TEXT, capabilities TEXT, purpose TEXT, confidence TEXT, iocs TEXT, reason TEXT, sample INTEGER, info TEXT);
 CREATE TABLE IF NOT EXISTS chains(host TEXT, cid TEXT, product TEXT, vulnerable TEXT, attempts INTEGER, outcome TEXT,
   confidence TEXT, evidence TEXT);
+CREATE TABLE IF NOT EXISTS targets(name TEXT PRIMARY KEY, address TEXT, os TEXT, usr TEXT, port INTEGER, zone TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS deployments(id INTEGER PRIMARY KEY, target TEXT, method TEXT, state TEXT, started TEXT, finished TEXT,
+  message TEXT, archive TEXT);
 CREATE TABLE IF NOT EXISTS enrich(key TEXT, provider TEXT, data TEXT, ts TEXT, PRIMARY KEY(key, provider));
 CREATE INDEX IF NOT EXISTS ix_ev_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_ev_host ON events(host);

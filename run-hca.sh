@@ -28,6 +28,18 @@ if ! command -v bash >/dev/null 2>&1; then
 fi
 bash -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]' || { say "bash 4 or later is required (found $(bash -c 'echo $BASH_VERSION')). On very old systems run the script from a newer host against a mounted image."; exit 2; }
 
+# HCAT Hub settings from hcat-hub.conf next to this launcher (read as text, never executed)
+CONF="$(dirname "$S")/hcat-hub.conf"
+if [ -f "$CONF" ]; then
+  cv() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" | tr -d '\r"' | head -1; }
+  [ -n "$(cv HUB_URL)" ] && export HCA_HUB_URL="$(cv HUB_URL)"
+  [ -n "$(cv HUB_TOKEN)" ] && export HCA_UPLOAD_TOKEN="$(cv HUB_TOKEN)"
+  [ -n "$(cv HUB_INSECURE)" ] && export HCA_HUB_INSECURE="$(cv HUB_INSECURE)"
+  case " $* " in *" -s "*) ;; *) [ "$(cv COLLECT_SAMPLES)" = "1" ] && set -- "$@" -s ;; esac
+  case " $* " in *" -i "*) ;; *) [ -n "$(cv IOC_FILE)" ] && [ -f "$(dirname "$S")/$(cv IOC_FILE)" ] && set -- "$@" -i "$(dirname "$S")/$(cv IOC_FILE)" ;; esac
+  [ -n "${HCA_HUB_URL:-}" ] && say "Results will be uploaded to HCAT Hub: $HCA_HUB_URL"
+fi
+
 # Default arguments
 case " $* " in *" -d "*) ;; *) set -- -d 30 "$@" ;; esac
 OUTDIR=/var/tmp
