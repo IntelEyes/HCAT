@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Host Compromise Assessment (HCA) for Linux and Unix            version 1.0
+#  Host Compromise Assessment (HCA) for Linux and Unix            version 2.0
 #
 #  Read-only triage: users, logons, processes, network, persistence, file
 #  system integrity, logs, web servers, containers and malware artefacts.
-#  It changes nothing on the host, makes no network connections and runs at
-#  low CPU and disk priority.
+#  It changes nothing on the host and runs at low CPU and disk priority. It
+#  makes no network connections unless you ask it to upload with -u.
 #
 #  Usage (as root):
-#    sudo bash hca-linux.sh [-d days] [-o output_dir] [-w extra_web_root] [-y yara_rules_dir] [-i ioc_file.csv] [-q]
+#    sudo bash hca-linux.sh [-d days] [-o output_dir] [-w extra_web_root] [-y yara_rules_dir] [-i ioc_file.csv] [-q] [-s] [-u hub_url -t token]
 #      -d  look-back window in days (default 14)
 #      -o  where to write results (default: current directory; a USB or
 #          network share is better on a suspected host)
@@ -17,6 +17,10 @@
 #      -i  extra indicator file (CSV: type,value,severity,description) added to
 #          the built-in indicators. Types: ip cidr domain sha256 name string uri
 #      -q  quick mode: skip package verification and whole-disk sweeps
+#      -s  also collect neutralised copies of suspicious files (XOR-encoded,
+#          max 20 MB each and 200 MB in total; credential files are never copied)
+#      -u  HCAT Hub upload URL, e.g. https://hub:8765/api/upload (off by default)
+#      -t  HCAT Hub token for -u
 #
 #  Output: HCA_<host>_<UTC time>.tar.gz with report.pdf, report.html,
 #  findings.csv (with reasoning and ATT&CK mapping), timeline.csv, report.txt
@@ -24,13 +28,14 @@
 # =============================================================================
 set -u
 umask 077
-VERSION="1.0"
-DAYS=14; OUTROOT="$(pwd)"; QUICK=0; YARA_RULES=""; EXTRA_WEB=(); IOCFILE=""
-while getopts "d:o:w:y:i:qh" opt; do
+VERSION="2.0"
+DAYS=14; OUTROOT="$(pwd)"; QUICK=0; YARA_RULES=""; EXTRA_WEB=(); IOCFILE=""; SAMPLES=0; UPURL=""; UPTOKEN=""
+while getopts "d:o:w:y:i:qsu:t:h" opt; do
   case $opt in
     d) DAYS="$OPTARG" ;; o) OUTROOT="$OPTARG" ;; w) EXTRA_WEB+=("$OPTARG") ;;
     y) YARA_RULES="$OPTARG" ;; i) IOCFILE="$OPTARG" ;; q) QUICK=1 ;;
-    *) sed -n '2,27p' "$0"; exit 0 ;;
+    s) SAMPLES=1 ;; u) UPURL="$OPTARG" ;; t) UPTOKEN="$OPTARG" ;;
+    *) sed -n '2,32p' "$0"; exit 0 ;;
   esac
 done
 [[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "-d must be a number"; exit 1; }
@@ -413,7 +418,7 @@ TMPDIRS="/tmp /var/tmp /dev/shm /run/shm /run/lock"
 : > "$RAW/temp-executables.txt"
 for d in $TMPDIRS; do
   [[ -d $d ]] || continue
-  find "$d" -xdev -type f -size -200M 2>/dev/null | head -5000 | while read -r f; do
+  find "$d" -xdev -type f -size -200M 2>/dev/null | grep -vE "$HCA_OUT_RE" | head -5000 | while read -r f; do
     magic=$(head -c4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [[ "$magic" == "7f454c46" ]]; then
       h=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
@@ -650,8 +655,19 @@ say "16/16 Security posture and reports"
 HAVE getenforce && [[ "$(getenforce)" == "Disabled" || "$(getenforce)" == "Permissive" ]] && grep -qiE 'rhel|centos|rocky|alma|fedora|oracle' /etc/os-release 2>/dev/null &&
   finding "LOW" "Posture" "SELinux not enforcing" "$(getenforce) on a Red Hat family system" "raw/security-posture.txt"
 
+@@HUB@@
 # -----------------------------------------------------------------------------
 @@REPORT@@
 say "Done. Verdict: $VERDICT (HIGH $H, MEDIUM $M, LOW $L)"
 say "Report: $OUT/report.pdf and $OUT/report.html"
 say "Send to your incident handler: $OUT.tar.gz  (sha256 $(sha256sum "$OUT.tar.gz" 2>/dev/null | cut -d' ' -f1))"
+if [[ -n "$UPURL" ]]; then
+  say "Uploading $(basename "$OUT").tar.gz to HCAT Hub"
+  if HAVE curl; then
+    curl -sS --fail -k -H "Authorization: Bearer $UPTOKEN" --data-binary @"$OUT.tar.gz" "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
+  elif HAVE wget; then
+    wget -q --no-check-certificate --header="Authorization: Bearer $UPTOKEN" --post-file="$OUT.tar.gz" -O - "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
+  else
+    say "   neither curl nor wget found: copy the archive to the hub by hand"
+  fi
+fi

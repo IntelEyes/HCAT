@@ -146,8 +146,9 @@ Save-Raw 'ioc-name-hits.txt' $nameHits
 $SelfPath = $PSCommandPath; if (-not $SelfPath) { $SelfPath = $MyInvocation.MyCommand.Path }
 function Test-Self([string]$f) {
   if ($f -eq $SelfPath -or ($IocFile -and $f -eq (Resolve-Path $IocFile -ErrorAction SilentlyContinue).Path) -or $f -like "$Out*") { return $true }
+  if ($f -match '\\HCA_[^\\]+_\d{8}T\d{6}Z(\\|\.zip$)|\\hcat_hub\\[a-z_]+\.py$|\\samples\\[0-9a-f]{64}\.bin$') { return $true }
   try { $h = [IO.File]::ReadAllText($f).Substring(0, [Math]::Min(4096, ([IO.FileInfo]$f).Length)) } catch { return $false }
-  return ($h -match 'Host Compromise Assessment \(HCA\)|(?m)^type,value,severity,description')
+  return ($h -match 'Host Compromise Assessment \(HCA\)|(?m)^type,value,severity,description|HCAT Hub|Static file analysis for HCAT')
 }
 foreach ($f in ($nameHits | Where-Object { -not (Test-Self $_) } | Select-Object -First 300)) {
   $pat = $IOC.name | Where-Object { $f -match "(?i)$_" } | Select-Object -First 1

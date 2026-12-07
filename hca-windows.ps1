@@ -1,20 +1,26 @@
 <#
 =============================================================================
- Host Compromise Assessment (HCA) for Windows                     version 1.0
+ Host Compromise Assessment (HCA) for Windows                     version 2.0
 
  Read-only triage for Windows Server 2012 R2 and later, Windows 10/11, and
  IIS web servers (works on PowerShell 5.1; older systems give partial results).
  Covers accounts, logons, event logs, processes, network, persistence, file
  system, IIS and other web roots, Defender and security posture.
- Changes nothing on the host and makes no network connections.
+ Changes nothing on the host. Makes no network connections unless you ask it
+ to upload to HCAT Hub with -UploadUrl.
 
  Usage (elevated PowerShell):
    Set-ExecutionPolicy -Scope Process Bypass -Force
    .\hca-windows.ps1 [-Days 14] [-OutDir D:\HCA] [-WebRoot D:\sites] [-IocFile .\iocs.csv] [-Quick]
+                     [-CollectSamples] [-UploadUrl https://hub:8765/api/upload -UploadToken <token>]
 
    -IocFile  extra indicators (CSV: type,value,severity,description), added to
              the built-in set. Types: ip cidr domain sha256 name string uri task service
    -Quick    limit the name sweep to staging folders and skip the System32 sweep
+   -CollectSamples  also keep neutralised copies of suspicious files (XOR-encoded,
+             max 20 MB each, 200 MB in total; credential stores are never copied)
+   -UploadUrl / -UploadToken  send the zip to HCAT Hub when done (off by default);
+             add -UploadInsecure only for a hub with a self-signed certificate
 
  Output: HCA_<host>_<UTC time>.zip containing report.pdf, report.html,
  findings.csv (with reasoning and ATT&CK mapping), timeline.csv, report.txt
@@ -28,13 +34,17 @@ param(
   [string[]]$WebRoot = @(),
   [string]$IocFile = '',
   [switch]$Quick,
-  [int]$MaxEvents = 20000
+  [int]$MaxEvents = 20000,
+  [switch]$CollectSamples,
+  [string]$UploadUrl = '',
+  [string]$UploadToken = '',
+  [switch]$UploadInsecure
 )
 if ($PSVersionTable.PSVersion.Major -lt 3) { Write-Host 'HCA needs PowerShell 3.0 or later (5.1 recommended). Install Windows Management Framework 5.1 and run again.' -ForegroundColor Red; exit 2 }
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Host "PowerShell is in $($ExecutionContext.SessionState.LanguageMode) mode (AppLocker/WDAC). HCA cannot run like this. Ask the platform team to sign hca-windows.ps1 with a trusted code-signing certificate (see Sign-HCA.ps1) or allow it by hash, then run again." -ForegroundColor Red; exit 3 }
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-$Version = '1.0'
+$Version = '2.0'
 $HostName = $env:COMPUTERNAME
 $Stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $Out = Join-Path $OutDir "HCA_${HostName}_$Stamp"
@@ -866,8 +876,9 @@ Save-Raw 'ioc-name-hits.txt' $nameHits
 $SelfPath = $PSCommandPath; if (-not $SelfPath) { $SelfPath = $MyInvocation.MyCommand.Path }
 function Test-Self([string]$f) {
   if ($f -eq $SelfPath -or ($IocFile -and $f -eq (Resolve-Path $IocFile -ErrorAction SilentlyContinue).Path) -or $f -like "$Out*") { return $true }
+  if ($f -match '\\HCA_[^\\]+_\d{8}T\d{6}Z(\\|\.zip$)|\\hcat_hub\\[a-z_]+\.py$|\\samples\\[0-9a-f]{64}\.bin$') { return $true }
   try { $h = [IO.File]::ReadAllText($f).Substring(0, [Math]::Min(4096, ([IO.FileInfo]$f).Length)) } catch { return $false }
-  return ($h -match 'Host Compromise Assessment \(HCA\)|(?m)^type,value,severity,description')
+  return ($h -match 'Host Compromise Assessment \(HCA\)|(?m)^type,value,severity,description|HCAT Hub|Static file analysis for HCAT')
 }
 foreach ($f in ($nameHits | Where-Object { -not (Test-Self $_) } | Select-Object -First 300)) {
   $pat = $IOC.name | Where-Object { $f -match "(?i)$_" } | Select-Object -First 1
@@ -1232,6 +1243,294 @@ if ($smb1) { Add-Finding 'LOW' 'Posture' 'SMBv1 server enabled' '' '' }
 
 # ---------------------------------------------------------------------------
 Save-Raw 'events-key.csv' ($evRows | Sort-Object Time)
+# ---------------------------------------------------------------------------
+# HCAT v2 hub export (read-only): host.json, logons, events, connections, processes and file dossiers
+Say "Hub export: logons, events, connections, processes and file dossiers"
+$HubDir = Join-Path $Raw 'hub'; $FileDir = Join-Path $Raw 'files'
+New-Item -ItemType Directory -Force -Path $HubDir, $FileDir | Out-Null
+function U($t) { if ($t) { try { return ([datetime]$t).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } catch { return $null } } return $null }
+function Write-Jsonl($Name, $Rows) {
+  $p = Join-Path $HubDir $Name
+  $sw = New-Object System.IO.StreamWriter($p, $false, (New-Object System.Text.UTF8Encoding($false)))
+  foreach ($r in $Rows) { $sw.WriteLine(($r | ConvertTo-Json -Compress -Depth 4)) }
+  $sw.Close()
+}
+$os = Get-CimInstance Win32_OperatingSystem
+$cs = Get-CimInstance Win32_ComputerSystem
+$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -ExpandProperty IPAddress)
+$roles = @()
+if (Get-Service W3SVC) { $roles += 'web (IIS)' }
+if (Get-Service NTDS) { $roles += 'domain controller' }
+if (Get-Service MSSQLSERVER) { $roles += 'database (SQL Server)' }
+if (Get-Service 'MSExchangeIS') { $roles += 'Exchange' }
+[pscustomobject]@{ hostname = $HostName; fqdn = "$HostName.$($cs.Domain)"; ips = $ips; os = $os.Caption; build = $os.BuildNumber; domain = $cs.Domain
+  role = ($roles -join ', '); collected = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); window_days = $Days; hca_version = $Version } |
+  ConvertTo-Json -Compress | Set-Content -Path (Join-Path $HubDir 'host.json') -Encoding UTF8
+
+$logons = New-Object System.Collections.Generic.List[object]
+foreach ($e in (Get-Events 'Security' @(4624, 4625, 4648))) {
+  $d = EvData $e
+  $lt = $d['LogonType']
+  if ($e.Id -eq 4624 -and $lt -notin @('2', '3', '7', '8', '9', '10', '11')) { continue }
+  $ip = $d['IpAddress']; if ($ip -in @('-', '::1', '127.0.0.1')) { $ip = $null }
+  if ($e.Id -eq 4624 -and -not $ip -and $lt -ne '10') { continue }
+  $usr = $d['TargetUserName']; if ($d['TargetDomainName']) { $usr = "$($d['TargetDomainName'])\$usr" }
+  $logons.Add([pscustomobject]@{ ts = (U $e.TimeCreated); kind = @{4624 = 'logon'; 4625 = 'logon_fail'; 4648 = 'explicit_cred' }[$e.Id]; src_ip = $ip; usr = $usr
+      process = $d['ProcessName']; detail = "EID $($e.Id) type $lt auth $($d['AuthenticationPackageName']) from $($d['WorkstationName'])"; dst_port = $null })
+}
+foreach ($e in (Get-Events 'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational' @(1149))) {
+  $x = [xml]$e.ToXml(); $ud = $x.Event.UserData.EventXML
+  $logons.Add([pscustomobject]@{ ts = (U $e.TimeCreated); kind = 'rdp_auth'; src_ip = $ud.Param3; usr = "$($ud.Param2)\$($ud.Param1)"; process = 'rdp'; detail = 'EID 1149 RDP authentication'; dst_port = 3389 })
+}
+Write-Jsonl 'logons.jsonl' $logons
+
+$evMap = @{ 7045 = 'service_install'; 4697 = 'service_install'; 4698 = 'task_create'; 4720 = 'account_create'; 4728 = 'group_add'; 4732 = 'group_add'; 4756 = 'group_add'; 1102 = 'log_clear'; 104 = 'log_clear' }
+$evs = New-Object System.Collections.Generic.List[object]
+foreach ($pair in @(@('System', @(7045, 104)), @('Security', @(4697, 4698, 4720, 4728, 4732, 4756, 1102)))) {
+  foreach ($e in (Get-Events $pair[0] $pair[1] 5000)) {
+    $d = EvData $e
+    $det = switch ($e.Id) { 7045 { "$($d['ServiceName']) -> $($d['ImagePath'])" } 4697 { "$($d['ServiceName']) -> $($d['ServiceFileName'])" } 4698 { "$($d['TaskName'])" }
+      default { "$($d['TargetUserName']) $($d['MemberName'])" } }
+    $evs.Add([pscustomobject]@{ ts = (U $e.TimeCreated); kind = $evMap[$e.Id]; usr = $d['SubjectUserName']; process = $null; src_ip = $null; detail = "EID $($e.Id) $det" })
+  }
+}
+$execIdx = @{}
+function Add-Exec($path, $t, $how) {
+  if (-not $path) { return }
+  $k = $path.ToLower()
+  if (-not $execIdx.ContainsKey($k)) { $execIdx[$k] = New-Object System.Collections.Generic.List[object] }
+  $execIdx[$k].Add(@($t, $how))
+}
+foreach ($e in (Get-Events 'Microsoft-Windows-Sysmon/Operational' @(1, 3) 10000)) {
+  $d = EvData $e
+  if ($e.Id -eq 1) {
+    Add-Exec $d['Image'] $e.TimeCreated 'Sysmon 1'
+    $evs.Add([pscustomobject]@{ ts = (U $e.TimeCreated); kind = 'process'; usr = $d['User']; process = $d['Image']; src_ip = $null; detail = "EID 1 $($d['CommandLine']) (parent $($d['ParentImage']))" })
+  } elseif ($d['DestinationIp']) {
+    $evs.Add([pscustomobject]@{ ts = (U $e.TimeCreated); kind = 'net_conn'; usr = $d['User']; process = $d['Image']; src_ip = $d['SourceIp']; dst_ip = $d['DestinationIp']; dst_port = $d['DestinationPort']; detail = "EID 3 $($d['Image']) -> $($d['DestinationIp']):$($d['DestinationPort'])" })
+  }
+}
+foreach ($e in (Get-Events 'Security' @(4688) 20000)) { $d = EvData $e; Add-Exec $d['NewProcessName'] $e.TimeCreated '4688' }
+Write-Jsonl 'events.jsonl' $evs
+
+$procs = @(Get-CimInstance Win32_Process)
+$conns = foreach ($c in (Get-NetTCPConnection -State Established, SynSent)) {
+  $pn = ($procs | Where-Object ProcessId -eq $c.OwningProcess | Select-Object -First 1)
+  [pscustomobject]@{ ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); kind = 'net_conn'; src_ip = $c.LocalAddress; dst_ip = $c.RemoteAddress; dst_port = $c.RemotePort
+    process = $pn.ExecutablePath; detail = "$($c.State) $($c.LocalAddress):$($c.LocalPort) -> $($c.RemoteAddress):$($c.RemotePort) pid $($c.OwningProcess)" }
+}
+Write-Jsonl 'connections.jsonl' $conns
+$running = @{}
+$prow = foreach ($p in $procs) {
+  if ($p.ExecutablePath) { $running[$p.ExecutablePath.ToLower()] = $p.CreationDate; Add-Exec $p.ExecutablePath $p.CreationDate 'running now' }
+  [pscustomobject]@{ ts = (U $p.CreationDate); kind = 'process'; process = $p.ExecutablePath; usr = $null; detail = ([string]$p.CommandLine).Substring(0, [Math]::Min(500, ([string]$p.CommandLine).Length)) }
+}
+Write-Jsonl 'processes.jsonl' $prow
+
+# Execution evidence: Prefetch and BAM
+$pf = @{}
+Get-ChildItem "$env:SystemRoot\Prefetch\*.pf" | ForEach-Object { $n = ($_.Name -replace '-[0-9A-F]{8}\.pf$', '').ToLower(); if (-not $pf.ContainsKey($n)) { $pf[$n] = @() }; $pf[$n] += $_ }
+$bam = @{}
+foreach ($k in (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings', 'HKLM:\SYSTEM\CurrentControlSet\Services\bam\UserSettings')) {
+  $props = Get-ItemProperty -Path $k.PSPath
+  foreach ($pr in $props.PSObject.Properties) {
+    if ($pr.Value -is [byte[]] -and $pr.Value.Length -ge 8 -and $pr.Name -match '\\') {
+      $t = [datetime]::FromFileTimeUtc([BitConverter]::ToInt64($pr.Value, 0))
+      $bam[(($pr.Name -replace '^\\Device\\HarddiskVolume\d+', '')).ToLower()] = $t
+    }
+  }
+}
+$persistRefs = @()
+$persistRefs += Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\*' | Where-Object ImagePath | ForEach-Object { "service $($_.PSChildName): $($_.ImagePath)" }
+$persistRefs += Get-ScheduledTask | ForEach-Object { $t = $_; $t.Actions | Where-Object Execute | ForEach-Object { "task $($t.TaskPath)$($t.TaskName): $($_.Execute) $($_.Arguments)" } }
+
+# Static analysis (same capability rules as the hub)
+$FaRules = @(
+  @{ id = 'net_client'; n = 'Network client (HTTP/TCP)'; t = 'T1071'; p = @('\bW[i]nHttp(Open|C[o]nnect|S[e]ndRequest)\b', '\bI[n]ternet(Open|C[o]nnect)Url?A?\b', '\bU[R]LDownloadToFile', '\bW[S]AStartup\b', '\bc[o]nnect\b.*\bs[o]cket\b', 'net/http', '\bhttp\.C[l]ient\b', 'r[e]qwest|h[y]per::c[l]ient', 'l[i]bcurl|curl_easy_p[e]rform', 'S[y]stem\.Net\.(W[e]bClient|Http)'); w = @{ implant = 1; downloader = 2 } },
+  @{ id = 'c2_http'; n = 'HTTP C2 beaconing'; t = 'T1071.001'; p = @('/api/v\d/[a-z_/]*(c[h]eck_?in|b[e]acon|task|r[e]sult|t[e]lemetry)', '\bUser-A[g]ent\b.*M[o]zilla', '\bs[l]eep(Time|_time|I[n]terval|J[i]tter)\b', '\bj[i]tter\b', '\bb[e]acon\b', '\bt[a]sking\b'); w = @{ implant = 4 } },
+  @{ id = 'socks_tunnel'; n = 'Tunnel or SOCKS proxy'; t = 'T1572 / T1090'; p = @('\bs[o]cks5?\b', 'S[O]CKS5 p[r]oxy', '\by[a]mux\b', '\bc[h]isel\b', '\bl[i]golo\b', '\br[e]verse[_ -]?t[u]nnel', '\bport[_ -]?f[o]rward', '\bfrp(c|s)\b', 't[a]ilscale|t[s]net|w[i]reguard|derp', '\bkcp\b', 'smux'); w = @{ tunnel = 5 } },
+  @{ id = 'remote_shell'; n = 'Remote shell / command execution'; t = 'T1059'; p = @('/bin/(ba)?sh\b.*-c', 'cmd(\.exe)?\s*/c', '\bC[r]eateProcess[AW]?\b', '\bS[h]ellExecute(Ex)?[AW]?\b', '\be[x]ecve\b', 'os/exec', 'std::p[r]ocess::C[o]mmand', 'R[u]ntime\.g[e]tRuntime\(\)\.exec', '\bp[o]pen\b', '\bpty\b|f[o]rkpty|o[p]enpty', 'p[o]wershell(\.exe)?\s+-'); w = @{ implant = 3; webshell = 2; downloader = 1 } },
+  @{ id = 'webshell'; n = 'Web shell request handling'; t = 'T1505.003'; p = @('r[e]quest\.g[e]tParameter', '\$_(POST|GET|R[E]QUEST|C[O]OKIE)\[', 'R[e]quest\.(Form|Q[u]eryString)\[', 'eval\s*\(\s*(base64_d[e]code|\$_)', 'act=(exec|term)', 'File M[a]nager', 'cmd=|c[o]mmand=', 'B[C]rypt\.c[h]eckpw'); w = @{ webshell = 6 } },
+  @{ id = 'cred_access'; n = 'Credential access'; t = 'T1003 / T1552'; p = @('\bl[s]ass(\.exe)?\b', 's[e]kurlsa|l[s]adump|l[o]gonpasswords', 'M[i]niDumpWriteDump', 'S[a]mIConnect|S[a]mrQuery', '/etc/s[h]adow', '\bid_rsa\b|a[u]thorized_keys', '\.aws/c[r]edentials|\.kube/c[o]nfig', 'L[o]gin Data|l[o]gins\.json|key[34]\.db', 'pam_get_item|PAM_A[U]THTOK', 'v[a]ultcli|C[r]edEnumerate'); w = @{ stealer = 5 } },
+  @{ id = 'keylog_screen'; n = 'Keylogging or screen capture'; t = 'T1056.001 / T1113'; p = @('G[e]tAsyncKeyState|S[e]tWindowsHookEx', 'B[i]tBlt|G[e]tDC\b|C[o]pyFromScreen', 'i[m]port -w[i]ndow root', 'xwd\b|s[c]rot\b|\.png\b.*s[c]reen', 's[c]reenshot'); w = @{ stealer = 3; implant = 2 } },
+  @{ id = 'injection'; n = 'Process injection'; t = 'T1055'; p = @('V[i]rtualAllocEx', 'W[r]iteProcessMemory', 'C[r]eateRemoteThread', 'N[t]UnmapViewOfSection|Z[w]UnmapViewOfSection', 'Q[u]eueUserAPC', 'p[t]race\(P[T]RACE_(POKE|A[T]TACH)', 'p[r]ocess_vm_w[r]itev', 'm[e]mfd_c[r]eate'); w = @{ implant = 3; loader = 4 } },
+  @{ id = 'persistence'; n = 'Persistence installation'; t = 'T1547 / T1053 / T1543'; p = @('C[u]rrentVersion\\\\?Run', 's[c]htasks|I[T]askService|T[a]skScheduler', 'C[r]eateService[AW]?|sc(\.exe)?\s+c[r]eate', 'c[r]ontab|/etc/cron', 's[y]stemctl\s+e[n]able|/etc/s[y]stemd/s[y]stem', '\.b[a]shrc|\.p[r]ofile|rc\.l[o]cal', 'ld\.so\.p[r]eload', 'a[u]thorized_keys', 'WMI.*__E[v]entFilter|E[v]entConsumer'); w = @{ implant = 2; persistence = 4 } },
+  @{ id = 'privesc'; n = 'Privilege escalation exploit'; t = 'T1068'; p = @('G[C]ONV_PATH', 'p[k]exec', 'CVE-\d{4}-\d{4,7}', 'S[e]DebugPrivilege|A[d]justTokenPrivileges', 's[e]tuid\(0\)|s[e]tresuid', '\be[x]ploit\b', 'd[i]rty(pipe|cow)', 'o[v]erlayfs', '/proc/self/mem'); w = @{ exploit = 5 } },
+  @{ id = 'discovery'; n = 'Network scanning and discovery'; t = 'T1046 / T1018'; p = @('\bport ?scan', '\bnmap\b|m[a]sscan|f[s]can', '\bping s[w]eep|icmp', '\bn[e]tbios|\bsmb(v1|v2)?\b.*(scan|b[r]ute)', '\bb[r]ute(f[o]rce)?\b', '\bw[o]rdlist\b|p[a]sswords?\.txt', '\bs[u]bnet\b|CIDR', '\bvuln(e[r]ability)? ?scan'); w = @{ scanner = 5 } },
+  @{ id = 'lateral'; n = 'Lateral movement tooling'; t = 'T1021 / T1550'; p = @('n[t]lmrelayx|s[m]bexec|w[m]iexec|p[s]exec|a[t]exec|d[c]omexec', '\bpass[-_ ]the[-_ ]hash\b', 'R[e]sponder', '\bk[e]rberos\b.*(t[i]cket|tgt)', '\bW[i]nRM\b|w[s]man', 'IPC\$|A[D]MIN\$'); w = @{ lateral = 5 } },
+  @{ id = 'crypto_mining'; n = 'Crypto-mining'; t = 'T1496'; p = @('s[t]ratum\+(tcp|ssl)://', 'x[m]rig|r[a]ndomx|c[r]yptonight', '\bh[a]shrate\b', 'd[o]nate-l[e]vel'); w = @{ miner = 8 } },
+  @{ id = 'ransom'; n = 'Ransomware behaviour'; t = 'T1486 / T1490'; p = @('v[s]sadmin(\.exe)? +d[e]lete +s[h]adows', 'w[b]admin +d[e]lete', 'b[c]dedit.*r[e]coveryenabled', '\.(l[o]cked|e[n]crypted|c[r]ypt)\b', 'R[E]ADME.*(D[E]CRYPT|R[E]STORE)', 'C[r]yptEncrypt|B[C]ryptEncrypt|C[h]aCha20|S[a]lsa20'); w = @{ ransomware = 6 } },
+  @{ id = 'defense_evasion'; n = 'Defence evasion'; t = 'T1562 / T1070'; p = @('A[m]siScanBuffer|amsi\.dll', 'E[t]wEventWrite', 'Set-M[p]Preference|D[i]sableRealtimeMonitoring', 'w[e]vtutil +cl|C[l]ear-E[v]entLog', 'h[i]story +-c|H[I]STFILE=/dev/null|u[n]set +H[I]STFILE', 't[o]uch +-r|t[i]mestomp', 's[e]tenforce +0|i[p]tables +-F', 'C[h]eckRemoteDebuggerPresent|N[t]QueryInformationProcess.*D[e]bug'); w = @{ implant = 1; loader = 1 } },
+  @{ id = 'downloader'; n = 'Download and execute'; t = 'T1105'; p = @('(curl|wget)\s+[^|;]*h[t]tps?://', 'D[o]wnloadString|D[o]wnloadFile|I[n]voke-W[e]bRequest|iwr\s', 'c[e]rtutil.*-u[r]lcache', 'b[i]tsadmin.*/t[r]ansfer', 'U[R]LDownloadToFile', '\|\s*(ba)?sh\b'); w = @{ downloader = 5 } },
+  @{ id = 'ai_agent'; n = 'AI agent or LLM integration'; t = 'T1588.007'; p = @('api\.a[n]thropic\.com|api\.o[p]enai\.com|g[e]nerativelanguage\.g[o]ogleapis', 'A[N]THROPIC_API_KEY|O[P]ENAI_API_KEY|A[R]TEX_', 'm[c]pServers|m[o]delcontextprotocol', '\bc[l]aude\b|\bgpt-4|\bllm\b', 'p[l]anner|w[o]rker.*a[g]ent'); w = @{ ai_framework = 4 } },
+  @{ id = 'obfuscation'; n = 'Packing or obfuscation'; t = 'T1027'; p = @('\bUPX[0-9!]\b', 'M[P]RESS|T[h]emida|V[M]Protect|C[o]nfuserEx', 'F[r]omBase64S[t]ring|base64_d[e]code|b64d[e]code', '\\x[0-9a-f]{2}\\x[0-9a-f]{2}\\x[0-9a-f]{2}', 'g[z]inflate|str_rot13'); w = @{ loader = 2 } }
+)
+$FaPurposes = @{
+  tunnel = 'Tunnel / proxy implant (covert access path into the network)'
+  implant = 'Remote access implant or C2 agent'
+  webshell = 'Web shell (remote control through web requests)'
+  stealer = 'Credential or data stealer'
+  loader = 'Loader / injector (runs hidden payloads)'
+  downloader = 'Downloader / dropper'
+  exploit = 'Privilege escalation exploit'
+  scanner = 'Scanner / brute-force or reconnaissance tool'
+  lateral = 'Lateral movement or credential relay tool'
+  miner = 'Crypto-miner'
+  ransomware = 'Ransomware or destructive tool'
+  persistence = 'Persistence installer'
+  ai_framework = 'AI agent or AI-driven attack framework component'
+}
+function Get-Entropy([byte[]]$b, [int]$off, [int]$len) {
+  if ($len -le 0) { return 0 }
+  $len = [Math]::Min($len, 262144); $c = New-Object int[] 256
+  for ($i = $off; $i -lt $off + $len -and $i -lt $b.Length; $i++) { $c[$b[$i]]++ }
+  $h = 0.0; foreach ($x in $c) { if ($x) { $p = $x / $len; $h -= $p * [Math]::Log($p, 2) } }
+  return [Math]::Round($h, 2)
+}
+function Read-PE([byte[]]$b) {
+  if ($b.Length -lt 256 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { return $null }
+  $pe = [BitConverter]::ToInt32($b, 0x3C)
+  if ($pe -lt 0 -or $pe + 256 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { return $null }
+  $r = @{}
+  $mach = [BitConverter]::ToUInt16($b, $pe + 4); $nsec = [BitConverter]::ToUInt16($b, $pe + 6)
+  $r.compiled = ([datetime]'1970-01-01Z').ToUniversalTime().AddSeconds([BitConverter]::ToUInt32($b, $pe + 8)).ToString('yyyy-MM-ddTHH:mm:ssZ')
+  $optsz = [BitConverter]::ToUInt16($b, $pe + 20); $chr = [BitConverter]::ToUInt16($b, $pe + 22)
+  $opt = $pe + 24; $is64 = ([BitConverter]::ToUInt16($b, $opt) -eq 0x20b)
+  $r.arch = @{ 0x14c = 'x86'; 0x8664 = 'x64'; 0xaa64 = 'ARM64'; 0x1c4 = 'ARM' }[[int]$mach]
+  $r.dll = [bool]($chr -band 0x2000)
+  $r.subsystem = @{ 2 = 'GUI'; 3 = 'console'; 1 = 'native' }[[int][BitConverter]::ToUInt16($b, $opt + 68)]
+  $dd = $opt + $(if ($is64) { 112 } else { 96 })
+  $impRva = [BitConverter]::ToUInt32($b, $dd + 8)
+  $r.dotnet = ([BitConverter]::ToUInt32($b, $dd + 14 * 8) -ne 0)
+  $r.signed_blob = ([BitConverter]::ToUInt32($b, $dd + 4 * 8 + 4) -ne 0)
+  $secs = @(); $so = $opt + $optsz
+  for ($i = 0; $i -lt $nsec -and $so + 40 * ($i + 1) -le $b.Length; $i++) {
+    $o = $so + 40 * $i
+    $nm = ([Text.Encoding]::ASCII.GetString($b, $o, 8)).Trim([char]0)
+    $s = @{ name = $nm; vsize = [BitConverter]::ToUInt32($b, $o + 8); va = [BitConverter]::ToUInt32($b, $o + 12); rsize = [BitConverter]::ToUInt32($b, $o + 16); rptr = [BitConverter]::ToUInt32($b, $o + 20) }
+    $s.entropy = Get-Entropy $b ([int]$s.rptr) ([int][Math]::Min($s.rsize, $b.Length - $s.rptr))
+    $secs += $s
+  }
+  $r.sections = @($secs | ForEach-Object { @{ name = $_.name; entropy = $_.entropy; size = $_.rsize } })
+  $r.packed_hint = [bool]($secs | Where-Object { $_.entropy -gt 7.2 -and $_.rsize -gt 4096 }) -or [bool]($secs | Where-Object { $_.name -match '(?i)upx|mpress|themida|vmp|aspack' })
+  function R2O([uint32]$rva) { foreach ($s in $secs) { $sz = [Math]::Max($s.vsize, $s.rsize); if ($rva -ge $s.va -and $rva -lt $s.va + $sz) { return [int]($rva - $s.va + $s.rptr) } }; return -1 }
+  function CStr([int]$o) { if ($o -lt 0 -or $o -ge $b.Length) { return '' }; $e = $o; while ($e -lt $b.Length -and $b[$e] -ne 0 -and $e - $o -lt 256) { $e++ }; return [Text.Encoding]::ASCII.GetString($b, $o, $e - $o) }
+  $imps = New-Object System.Collections.Generic.List[string]
+  $io = R2O $impRva
+  if ($impRva -and $io -ge 0) {
+    for ($k = 0; $k -lt 256; $k++) {
+      $d = $io + 20 * $k; if ($d + 20 -gt $b.Length) { break }
+      $oft = [BitConverter]::ToUInt32($b, $d); $nameRva = [BitConverter]::ToUInt32($b, $d + 12); $ft = [BitConverter]::ToUInt32($b, $d + 16)
+      if (-not $nameRva) { break }
+      $dll = CStr (R2O $nameRva)
+      $th = R2O $(if ($oft) { $oft } else { $ft }); $w = $(if ($is64) { 8 } else { 4 })
+      for ($j = 0; $j -lt 2000 -and $th -ge 0 -and $th + $w -le $b.Length; $j++) {
+        $v = if ($is64) { [BitConverter]::ToUInt64($b, $th) } else { [uint64][BitConverter]::ToUInt32($b, $th) }
+        if ($v -eq 0) { break }
+        $ord = if ($is64) { ($v -shr 63) -eq 1 } else { ($v -shr 31) -eq 1 }
+        if (-not $ord) { $imps.Add("$dll!" + (CStr ((R2O ([uint32]($v -band 0x7fffffff))) + 2))) }
+        $th += $w
+      }
+      if ($imps.Count -gt 3000) { break }
+    }
+  }
+  $r.imports = @($imps)
+  return $r
+}
+function Analyse-File([string]$Path) {
+  $fi = Get-Item -LiteralPath $Path -Force
+  $len = [Math]::Min($fi.Length, 67108864)
+  $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'); $b = New-Object byte[] $len; [void]$fs.Read($b, 0, $len); $fs.Close()
+  $r = @{ path = $Path; size = $fi.Length; sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower(); md5 = (Get-FileHash -LiteralPath $Path -Algorithm MD5).Hash.ToLower() }
+  $r.entropy = Get-Entropy $b 0 $b.Length
+  $pe = Read-PE $b
+  if ($pe) { $r.ftype = 'PE'; foreach ($k in $pe.Keys) { $r[$k] = $pe[$k] } }
+  elseif ($b.Length -gt 4 -and $b[0] -eq 0x50 -and $b[1] -eq 0x4B) { $r.ftype = 'ZIP/JAR' }
+  else { $r.ftype = 'script or data' }
+  $sig = Get-AuthenticodeSignature -LiteralPath $Path
+  $r.signer = if ($sig.Status -eq 'Valid') { 'Valid: ' + ($sig.SignerCertificate.Subject -replace '^CN=([^,]+).*', '$1') } else { [string]$sig.Status }
+  $scan = [Math]::Min($b.Length, 16777216)
+  $a = [Text.Encoding]::GetEncoding(28591).GetString($b, 0, $scan)
+  $u = [Text.Encoding]::Unicode.GetString($b, 0, $scan - ($scan % 2))
+  $strs = (([regex]::Matches($a, '[\x20-\x7e]{5,}') | ForEach-Object Value) + ([regex]::Matches($u, '[\x20-\x7e]{5,}') | ForEach-Object Value)) -join "`n"
+  $txt = $strs + "`n" + (@($r.imports) -join "`n")
+  $tc = @()
+  if ($txt -match 'Go build ID|runtime\.gopanic|go\.buildid') { $tc += 'Go' }
+  if ($txt -match '\.rs\b.*panicked|rust_panic|/rustc/') { $tc += 'Rust' }
+  if ($txt -match 'PyInstaller|_MEIPASS|python3\d\.dll') { $tc += 'PyInstaller' }
+  if ($txt -match 'nimMain|NimMain|@nim') { $tc += 'Nim' }
+  if ($r.dotnet) { $tc += '.NET' }
+  $r.toolchain = $tc
+  $ind = @{}
+  foreach ($p in @(@('urls', 'https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]{4,200}'), @('ips', '\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b'),
+                   @('registry', '(?:HKLM|HKCU|HKEY_[A-Z_]+)\\[A-Za-z0-9_ \\.-]{4,160}'), @('commands', '(?i)(?:cmd(?:\.exe)? /c [^\r\n]{3,160}|powershell[^\r\n]{3,200})'))) {
+    $v = @([regex]::Matches($txt, $p[1]) | ForEach-Object Value | Where-Object { $_ -notin @('127.0.0.1', '0.0.0.0') } | Select-Object -Unique -First 25)
+    if ($v.Count) { $ind[$p[0]] = $v }
+  }
+  $r.indicators = $ind
+  $caps = @(); $scores = @{}
+  foreach ($rule in $FaRules) {
+    $hits = @()
+    foreach ($p in $rule.p) { $m = [regex]::Match($txt, $p, 'IgnoreCase'); if ($m.Success) { $hits += $m.Value.Substring(0, [Math]::Min(80, $m.Value.Length)) } }
+    if ($hits.Count) {
+      $caps += @{ id = $rule.id; name = $rule.n; attack = $rule.t; evidence = @($hits | Select-Object -First 4) }
+      foreach ($k in $rule.w.Keys) { $scores[$k] = [int]$scores[$k] + $rule.w[$k] * [Math]::Min($hits.Count, 3) }
+    }
+  }
+  if ($r.packed_hint) { $caps += @{ id = 'packed'; name = 'High-entropy or packed sections'; attack = 'T1027.002'; evidence = @() }; $scores['loader'] = [int]$scores['loader'] + 2 }
+  $r.capabilities = $caps
+  $best = $scores.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+  if ($best -and $best.Value -ge 5) {
+    $r.purpose = $FaPurposes[$best.Key]; $r.confidence = $(if ($best.Value -ge 10) { 'high' } else { 'medium' })
+    $r.reasoning = ($caps | Select-Object -First 5 | ForEach-Object { "$($_.name) ($((@($_.evidence) | Select-Object -First 2) -join ', '))" }) -join '; '
+  } elseif ($caps.Count) { $r.purpose = 'No clear malicious purpose (only generic capabilities)'; $r.confidence = 'low'; $r.reasoning = 'Generic capabilities only: ' + (($caps | ForEach-Object { $_.name }) -join '; ') }
+  else { $r.purpose = 'No malicious capability recognised'; $r.confidence = 'low'; $r.reasoning = 'No capability rule matched; review manually if the file is unexpected.' }
+  return @{ info = $r; bytes = $b }
+}
+
+# Candidate files: paths named in HIGH/MEDIUM findings, unusual running binaries, persistence targets
+$SecretRx = '(?i)(\\SAM$|\\SECURITY$|\\SYSTEM$|NTDS\.dit|\.kdbx$|\.pfx$|\.p12$|\.pem$|\.key$|id_rsa|credentials|\.rdg$|unattend\.xml|\\Microsoft\\(Credentials|Protect)\\|Login Data|logins\.json|key[34]\.db)'
+$PathRx = '[A-Za-z]:\\[^"|<>*?\r\n;,]+?\.(exe|dll|sys|ps1|psm1|bat|cmd|vbs|vbe|js|jse|hta|scr|com|cpl|jsp|jspx|aspx|ashx|asmx|asp|php|war|jar|py|msi|lnk)\b'
+$cands = New-Object System.Collections.Generic.List[object]; $seenC = @{}
+function Add-Cand($p, $why) {
+  if (-not $p) { return }; $p = [Environment]::ExpandEnvironmentVariables($p.Trim('"', ' '))
+  if ($seenC.ContainsKey($p.ToLower()) -or $p -match $SecretRx -or $p.StartsWith($Out, 'OrdinalIgnoreCase')) { return }
+  if (Test-Path -LiteralPath $p -PathType Leaf) { $seenC[$p.ToLower()] = 1; $cands.Add(@($p, $why)) }
+}
+foreach ($f in ($Findings | Where-Object { $_.severity -in @('HIGH', 'MEDIUM') })) { foreach ($m in [regex]::Matches([string]$f.detail, $PathRx)) { Add-Cand $m.Value "$($f.severity) finding: $($f.check)" } }
+foreach ($p in $running.Keys) { if ($p -match $UserWritable) { Add-Cand $p 'running from a user-writable folder' } }
+foreach ($line in $persistRefs) { foreach ($m in [regex]::Matches($line, $PathRx)) { if ($m.Value -match $UserWritable) { Add-Cand $m.Value "persistence target ($($line.Split(':')[0]))" } } }
+$cands = @($cands | Select-Object -First 200)
+
+$SampleDir = Join-Path $Out 'samples'; $total = 0
+if ($CollectSamples) { New-Item -ItemType Directory -Force -Path $SampleDir | Out-Null }
+$fw = New-Object System.IO.StreamWriter((Join-Path $FileDir 'files.jsonl'), $false, (New-Object System.Text.UTF8Encoding($false)))
+foreach ($c in $cands) {
+  $p = $c[0]
+  try { $res = Analyse-File $p } catch { continue }
+  $r = $res.info; $fi = Get-Item -LiteralPath $p -Force
+  $r.created = U $fi.CreationTime; $r.modified = U $fi.LastWriteTime; $r.accessed = U $fi.LastAccessTime; $r.reason = $c[1]
+  $ev = @(); $times = @()
+  $x = $execIdx[$p.ToLower()]; if ($x) { foreach ($t in $x) { $times += [datetime]$t[0] }; $ev += (($x | ForEach-Object { $_[1] } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ') }
+  $pfn = ([IO.Path]::GetFileName($p)).ToLower()
+  if ($pf.ContainsKey($pfn)) { foreach ($q in $pf[$pfn]) { $times += $q.CreationTime; $times += $q.LastWriteTime }; $ev += "Prefetch $($pf[$pfn].Count) file(s): first $((U ($pf[$pfn] | Sort-Object CreationTime | Select-Object -First 1).CreationTime)), last $((U ($pf[$pfn] | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime))" }
+  $tail = ($p -replace '^[A-Za-z]:', '').ToLower()
+  if ($bam.ContainsKey($tail)) { $times += $bam[$tail]; $ev += "BAM last run $(U $bam[$tail])" }
+  $refs = @($persistRefs | Where-Object { $_.ToLower().Contains($p.ToLower()) } | Select-Object -First 4); if ($refs) { $ev += "referenced by: " + ($refs -join ' | ') }
+  if ($times.Count) { $s = $times | Sort-Object; $r.first_exec = U $s[0]; $r.last_exec = U $s[-1] }
+  $r.exec_count = if ($x) { $x.Count } else { $null }
+  $r.exec_evidence = $ev
+  if ($CollectSamples -and $fi.Length -le 20971520 -and $total + $fi.Length -le 209715200 -and ($r.confidence -in @('high', 'medium') -or $c[1] -match 'IOC|persistence|user-writable')) {
+    $enc = New-Object byte[] ($res.bytes.Length + 8)
+    [Text.Encoding]::ASCII.GetBytes('HCATSMP1').CopyTo($enc, 0)
+    for ($i = 0; $i -lt $res.bytes.Length; $i++) { $enc[$i + 8] = $res.bytes[$i] -bxor 0x5A }
+    [IO.File]::WriteAllBytes((Join-Path $SampleDir "$($r.sha256).bin"), $enc); $total += $fi.Length; $r.sample = $true
+  }
+  $fw.WriteLine(($r | ConvertTo-Json -Compress -Depth 5))
+}
+$fw.Close()
+Say ("   {0} logons, {1} events, {2} connections, {3} file dossiers{4}" -f $logons.Count, $evs.Count, @($conns).Count, $cands.Count, $(if ($CollectSamples) { ", $([int]($total / 1048576)) MB neutralised samples" } else { '' }))
+
 
 # ---------------------------------------------------------------------------
 Say '16/16 Reports (PDF, HTML, CSV)'
@@ -1551,3 +1850,13 @@ Compress-Archive -Path $Out -DestinationPath $zip -Force
 Say "Done. Verdict: $verdict (HIGH $($cnt.HIGH), MEDIUM $($cnt.MEDIUM), LOW $($cnt.LOW), IOC matches $($iocHits.Count))"
 Say "Report: $(Join-Path $Out 'report.pdf') and report.html"
 Say "Send to your incident handler: $zip  (sha256 $((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()))"
+if ($UploadUrl) {
+  Say "Uploading $(Split-Path $zip -Leaf) to HCAT Hub"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ($UploadInsecure) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+    $u = $UploadUrl + '?name=' + [uri]::EscapeDataString((Split-Path $zip -Leaf))
+    Invoke-WebRequest -Uri $u -Method Post -InFile $zip -ContentType 'application/octet-stream' -Headers @{ Authorization = "Bearer $UploadToken" } -UseBasicParsing | Out-Null
+    Say '   uploaded'
+  } catch { Say "   upload failed ($($_.Exception.Message)): copy the zip to the hub by hand" }
+}

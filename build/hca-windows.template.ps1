@@ -1,20 +1,26 @@
 <#
 =============================================================================
- Host Compromise Assessment (HCA) for Windows                     version 1.0
+ Host Compromise Assessment (HCA) for Windows                     version 2.0
 
  Read-only triage for Windows Server 2012 R2 and later, Windows 10/11, and
  IIS web servers (works on PowerShell 5.1; older systems give partial results).
  Covers accounts, logons, event logs, processes, network, persistence, file
  system, IIS and other web roots, Defender and security posture.
- Changes nothing on the host and makes no network connections.
+ Changes nothing on the host. Makes no network connections unless you ask it
+ to upload to HCAT Hub with -UploadUrl.
 
  Usage (elevated PowerShell):
    Set-ExecutionPolicy -Scope Process Bypass -Force
    .\hca-windows.ps1 [-Days 14] [-OutDir D:\HCA] [-WebRoot D:\sites] [-IocFile .\iocs.csv] [-Quick]
+                     [-CollectSamples] [-UploadUrl https://hub:8765/api/upload -UploadToken <token>]
 
    -IocFile  extra indicators (CSV: type,value,severity,description), added to
              the built-in set. Types: ip cidr domain sha256 name string uri task service
    -Quick    limit the name sweep to staging folders and skip the System32 sweep
+   -CollectSamples  also keep neutralised copies of suspicious files (XOR-encoded,
+             max 20 MB each, 200 MB in total; credential stores are never copied)
+   -UploadUrl / -UploadToken  send the zip to HCAT Hub when done (off by default);
+             add -UploadInsecure only for a hub with a self-signed certificate
 
  Output: HCA_<host>_<UTC time>.zip containing report.pdf, report.html,
  findings.csv (with reasoning and ATT&CK mapping), timeline.csv, report.txt
@@ -28,13 +34,17 @@ param(
   [string[]]$WebRoot = @(),
   [string]$IocFile = '',
   [switch]$Quick,
-  [int]$MaxEvents = 20000
+  [int]$MaxEvents = 20000,
+  [switch]$CollectSamples,
+  [string]$UploadUrl = '',
+  [string]$UploadToken = '',
+  [switch]$UploadInsecure
 )
 if ($PSVersionTable.PSVersion.Major -lt 3) { Write-Host 'HCA needs PowerShell 3.0 or later (5.1 recommended). Install Windows Management Framework 5.1 and run again.' -ForegroundColor Red; exit 2 }
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Host "PowerShell is in $($ExecutionContext.SessionState.LanguageMode) mode (AppLocker/WDAC). HCA cannot run like this. Ask the platform team to sign hca-windows.ps1 with a trusted code-signing certificate (see Sign-HCA.ps1) or allow it by hash, then run again." -ForegroundColor Red; exit 3 }
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-$Version = '1.0'
+$Version = '2.0'
 $HostName = $env:COMPUTERNAME
 $Stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $Out = Join-Path $OutDir "HCA_${HostName}_$Stamp"
@@ -578,6 +588,7 @@ if ($smb1) { Add-Finding 'LOW' 'Posture' 'SMBv1 server enabled' '' '' }
 
 # ---------------------------------------------------------------------------
 Save-Raw 'events-key.csv' ($evRows | Sort-Object Time)
+@@HUB@@
 @@REPORT@@
 Get-ChildItem $Out -Recurse -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.FullName.Substring($Out.Length + 1) } | Set-Content (Join-Path $Out 'SHA256SUMS') -Encoding ASCII
 $zip = "$Out.zip"
@@ -585,3 +596,13 @@ Compress-Archive -Path $Out -DestinationPath $zip -Force
 Say "Done. Verdict: $verdict (HIGH $($cnt.HIGH), MEDIUM $($cnt.MEDIUM), LOW $($cnt.LOW), IOC matches $($iocHits.Count))"
 Say "Report: $(Join-Path $Out 'report.pdf') and report.html"
 Say "Send to your incident handler: $zip  (sha256 $((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()))"
+if ($UploadUrl) {
+  Say "Uploading $(Split-Path $zip -Leaf) to HCAT Hub"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ($UploadInsecure) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+    $u = $UploadUrl + '?name=' + [uri]::EscapeDataString((Split-Path $zip -Leaf))
+    Invoke-WebRequest -Uri $u -Method Post -InFile $zip -ContentType 'application/octet-stream' -Headers @{ Authorization = "Bearer $UploadToken" } -UseBasicParsing | Out-Null
+    Say '   uploaded'
+  } catch { Say "   upload failed ($($_.Exception.Message)): copy the zip to the hub by hand" }
+}

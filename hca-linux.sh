@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Host Compromise Assessment (HCA) for Linux and Unix            version 1.0
+#  Host Compromise Assessment (HCA) for Linux and Unix            version 2.0
 #
 #  Read-only triage: users, logons, processes, network, persistence, file
 #  system integrity, logs, web servers, containers and malware artefacts.
-#  It changes nothing on the host, makes no network connections and runs at
-#  low CPU and disk priority.
+#  It changes nothing on the host and runs at low CPU and disk priority. It
+#  makes no network connections unless you ask it to upload with -u.
 #
 #  Usage (as root):
-#    sudo bash hca-linux.sh [-d days] [-o output_dir] [-w extra_web_root] [-y yara_rules_dir] [-i ioc_file.csv] [-q]
+#    sudo bash hca-linux.sh [-d days] [-o output_dir] [-w extra_web_root] [-y yara_rules_dir] [-i ioc_file.csv] [-q] [-s] [-u hub_url -t token]
 #      -d  look-back window in days (default 14)
 #      -o  where to write results (default: current directory; a USB or
 #          network share is better on a suspected host)
@@ -17,6 +17,10 @@
 #      -i  extra indicator file (CSV: type,value,severity,description) added to
 #          the built-in indicators. Types: ip cidr domain sha256 name string uri
 #      -q  quick mode: skip package verification and whole-disk sweeps
+#      -s  also collect neutralised copies of suspicious files (XOR-encoded,
+#          max 20 MB each and 200 MB in total; credential files are never copied)
+#      -u  HCAT Hub upload URL, e.g. https://hub:8765/api/upload (off by default)
+#      -t  HCAT Hub token for -u
 #
 #  Output: HCA_<host>_<UTC time>.tar.gz with report.pdf, report.html,
 #  findings.csv (with reasoning and ATT&CK mapping), timeline.csv, report.txt
@@ -24,13 +28,14 @@
 # =============================================================================
 set -u
 umask 077
-VERSION="1.0"
-DAYS=14; OUTROOT="$(pwd)"; QUICK=0; YARA_RULES=""; EXTRA_WEB=(); IOCFILE=""
-while getopts "d:o:w:y:i:qh" opt; do
+VERSION="2.0"
+DAYS=14; OUTROOT="$(pwd)"; QUICK=0; YARA_RULES=""; EXTRA_WEB=(); IOCFILE=""; SAMPLES=0; UPURL=""; UPTOKEN=""
+while getopts "d:o:w:y:i:qsu:t:h" opt; do
   case $opt in
     d) DAYS="$OPTARG" ;; o) OUTROOT="$OPTARG" ;; w) EXTRA_WEB+=("$OPTARG") ;;
     y) YARA_RULES="$OPTARG" ;; i) IOCFILE="$OPTARG" ;; q) QUICK=1 ;;
-    *) sed -n '2,27p' "$0"; exit 0 ;;
+    s) SAMPLES=1 ;; u) UPURL="$OPTARG" ;; t) UPTOKEN="$OPTARG" ;;
+    *) sed -n '2,32p' "$0"; exit 0 ;;
   esac
 done
 [[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "-d must be a number"; exit 1; }
@@ -210,8 +215,10 @@ ioc_desc() { IOCV="$1" awk -F, 'NR>1 && tolower($2)==tolower(ENVIRON["IOCV"]) {s
 ioc_sev()  { local v; v=$(IOCV="$1" awk -F, 'NR>1 && tolower($2)==tolower(ENVIRON["IOCV"]) {print $3; exit}' "$IOCDIR/iocs.csv"); echo "${v:-HIGH}"; }
 SELF="$(readlink -f "$0" 2>/dev/null)"; SELFIOC="$(readlink -f "$IOCFILE" 2>/dev/null)"
 # True for copies of this tool or indicator lists, so the sweep does not report itself
+HCA_OUT_RE='/HCA_[^/]+_[0-9]{8}T[0-9]{6}Z(/|\.tar\.gz$|\.zip$)|/hcat_hub/[a-z_]+\.py$|/samples/[0-9a-f]{64}\.bin$|/(incoming|collected|samples|reports)/.*HCA_'
 is_self() { local f; f=$(readlink -f "$1" 2>/dev/null); [[ "$f" == "$SELF" || ( -n "$SELFIOC" && "$f" == "$SELFIOC" ) || "$f" == "$OUT"* ]] && return 0
-  head -c 4096 "$1" 2>/dev/null | grep -qaE 'Host Compromise Assessment \(HCA\)|^type,value,severity,description'; }
+  [[ "$f" =~ $HCA_OUT_RE ]] && return 0
+  head -c 4096 "$1" 2>/dev/null | grep -qaE 'Host Compromise Assessment \(HCA\)|^type,value,severity,description|HCAT Hub|Static file analysis for HCAT'; }
 ip2int() { local IFS=.; set -- $1; echo $(( ($1<<24) + ($2<<16) + ($3<<8) + $4 )); }
 # Prints the matching IOC value if the IP is a listed address or inside a listed range
 ioc_ip_match() {
@@ -572,7 +579,7 @@ TMPDIRS="/tmp /var/tmp /dev/shm /run/shm /run/lock"
 : > "$RAW/temp-executables.txt"
 for d in $TMPDIRS; do
   [[ -d $d ]] || continue
-  find "$d" -xdev -type f -size -200M 2>/dev/null | head -5000 | while read -r f; do
+  find "$d" -xdev -type f -size -200M 2>/dev/null | grep -vE "$HCA_OUT_RE" | head -5000 | while read -r f; do
     magic=$(head -c4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [[ "$magic" == "7f454c46" ]]; then
       h=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
@@ -1439,6 +1446,664 @@ HAVE getenforce && [[ "$(getenforce)" == "Disabled" || "$(getenforce)" == "Permi
   finding "LOW" "Posture" "SELinux not enforcing" "$(getenforce) on a Red Hat family system" "raw/security-posture.txt"
 
 # -----------------------------------------------------------------------------
+say "Hub export: logons, connections, processes and file dossiers"
+mkdir -p "$RAW/hub" "$RAW/files"
+HPY=$(command -v python3)
+if [[ -n "$HPY" ]]; then
+  cat > "$OUT/.hca_hub.py" <<'HCA_HUBPY'
+#!/usr/bin/env python3
+"""Static file analysis for HCAT: PE, ELF, Mach-O, scripts, JAR/WAR and web shells.
+
+Never executes anything. Produces type, architecture, compile time, sections and entropy,
+imports, language/toolchain hints, indicators found in strings, capabilities with evidence,
+and a likely purpose with confidence and reasoning.
+
+Standalone use (on a host, metadata mode):
+    python3 fileanalysis.py --list paths.txt --out files.jsonl
+"""
+import datetime
+import hashlib
+import io
+import json
+import math
+import re
+import struct
+import sys
+import zipfile
+
+MAX_READ = 64 * 1024 * 1024
+
+# --------------------------------------------------------------------------- capability rules
+# Each rule: id, name, ATT&CK, regexes searched in strings+imports (case-insensitive), purpose weights.
+RULES = [
+    ("net_client", "Network client (HTTP/TCP)", "T1071", [r"\bWinHttp(Open|Connect|SendRequest)\b", r"\bInternet(Open|Connect)Url?A?\b", r"\bURLDownloadToFile", r"\bWSAStartup\b", r"\bconnect\b.*\bsocket\b", r"net/http", r"\bhttp\.Client\b", r"reqwest|hyper::client", r"libcurl|curl_easy_perform", r"System\.Net\.(WebClient|Http)"], {"implant": 1, "downloader": 2}),
+    ("c2_http", "HTTP C2 beaconing", "T1071.001", [r"/api/v\d/[a-z_/]*(check_?in|beacon|task|result|telemetry)", r"\bUser-Agent\b.*Mozilla", r"\bsleep(Time|_time|Interval|Jitter)\b", r"\bjitter\b", r"\bbeacon\b", r"\btasking\b"], {"implant": 4}),
+    ("socks_tunnel", "Tunnel or SOCKS proxy", "T1572 / T1090", [r"\bsocks5?\b", r"SOCKS5 proxy", r"\byamux\b", r"\bchisel\b", r"\bligolo\b", r"\breverse[_ -]?tunnel", r"\bport[_ -]?forward", r"\bfrp(c|s)\b", r"tailscale|tsnet|wireguard|derp", r"\bkcp\b", r"smux"], {"tunnel": 5}),
+    ("remote_shell", "Remote shell / command execution", "T1059", [r"/bin/(ba)?sh\b.*-c", r"cmd(\.exe)?\s*/c", r"\bCreateProcess[AW]?\b", r"\bShellExecute(Ex)?[AW]?\b", r"\bexecve\b", r"os/exec", r"std::process::Command", r"Runtime\.getRuntime\(\)\.exec", r"\bpopen\b", r"\bpty\b|forkpty|openpty", r"powershell(\.exe)?\s+-"], {"implant": 3, "webshell": 2, "downloader": 1}),
+    ("webshell", "Web shell request handling", "T1505.003", [r"request\.getParameter", r"\$_(POST|GET|REQUEST|COOKIE)\[", r"Request\.(Form|QueryString)\[", r"eval\s*\(\s*(base64_decode|\$_)", r"act=(exec|term)", r"File Manager", r"cmd=|command=", r"BCrypt\.checkpw"], {"webshell": 6}),
+    ("cred_access", "Credential access", "T1003 / T1552", [r"\blsass(\.exe)?\b", r"sekurlsa|lsadump|logonpasswords", r"MiniDumpWriteDump", r"SamIConnect|SamrQuery", r"/etc/shadow", r"\bid_rsa\b|authorized_keys", r"\.aws/credentials|\.kube/config", r"Login Data|logins\.json|key[34]\.db", r"pam_get_item|PAM_AUTHTOK", r"vaultcli|CredEnumerate"], {"stealer": 5}),
+    ("keylog_screen", "Keylogging or screen capture", "T1056.001 / T1113", [r"GetAsyncKeyState|SetWindowsHookEx", r"BitBlt|GetDC\b|CopyFromScreen", r"import -window root", r"xwd\b|scrot\b|\.png\b.*screen", r"screenshot"], {"stealer": 3, "implant": 2}),
+    ("injection", "Process injection", "T1055", [r"VirtualAllocEx", r"WriteProcessMemory", r"CreateRemoteThread", r"NtUnmapViewOfSection|ZwUnmapViewOfSection", r"QueueUserAPC", r"ptrace\(PTRACE_(POKE|ATTACH)", r"process_vm_writev", r"memfd_create"], {"implant": 3, "loader": 4}),
+    ("persistence", "Persistence installation", "T1547 / T1053 / T1543", [r"CurrentVersion\\\\?Run", r"schtasks|ITaskService|TaskScheduler", r"CreateService[AW]?|sc(\.exe)?\s+create", r"crontab|/etc/cron", r"systemctl\s+enable|/etc/systemd/system", r"\.bashrc|\.profile|rc\.local", r"ld\.so\.preload", r"authorized_keys", r"WMI.*__EventFilter|EventConsumer"], {"implant": 2, "persistence": 4}),
+    ("privesc", "Privilege escalation exploit", "T1068", [r"GCONV_PATH", r"pkexec", r"CVE-\d{4}-\d{4,7}", r"SeDebugPrivilege|AdjustTokenPrivileges", r"setuid\(0\)|setresuid", r"\bexploit\b", r"dirty(pipe|cow)", r"overlayfs", r"/proc/self/mem"], {"exploit": 5}),
+    ("discovery", "Network scanning and discovery", "T1046 / T1018", [r"\bport ?scan", r"\bnmap\b|masscan|fscan", r"\bping sweep|icmp", r"\bnetbios|\bsmb(v1|v2)?\b.*(scan|brute)", r"\bbrute(force)?\b", r"\bwordlist\b|passwords?\.txt", r"\bsubnet\b|CIDR", r"\bvuln(erability)? ?scan"], {"scanner": 5}),
+    ("lateral", "Lateral movement tooling", "T1021 / T1550", [r"ntlmrelayx|smbexec|wmiexec|psexec|atexec|dcomexec", r"\bpass[-_ ]the[-_ ]hash\b", r"Responder", r"\bkerberos\b.*(ticket|tgt)", r"\bWinRM\b|wsman", r"IPC\$|ADMIN\$"], {"lateral": 5}),
+    ("crypto_mining", "Crypto-mining", "T1496", [r"stratum\+(tcp|ssl)://", r"xmrig|randomx|cryptonight", r"\bhashrate\b", r"donate-level"], {"miner": 8}),
+    ("ransom", "Ransomware behaviour", "T1486 / T1490", [r"vssadmin(\.exe)? +delete +shadows", r"wbadmin +delete", r"bcdedit.*recoveryenabled", r"\.(locked|encrypted|crypt)\b", r"README.*(DECRYPT|RESTORE)", r"CryptEncrypt|BCryptEncrypt|ChaCha20|Salsa20"], {"ransomware": 6}),
+    ("defense_evasion", "Defence evasion", "T1562 / T1070", [r"AmsiScanBuffer|amsi\.dll", r"EtwEventWrite", r"Set-MpPreference|DisableRealtimeMonitoring", r"wevtutil +cl|Clear-EventLog", r"history +-c|HISTFILE=/dev/null|unset +HISTFILE", r"touch +-r|timestomp", r"setenforce +0|iptables +-F", r"CheckRemoteDebuggerPresent|NtQueryInformationProcess.*Debug"], {"implant": 1, "loader": 1}),
+    ("downloader", "Download and execute", "T1105", [r"(curl|wget)\s+[^|;]*https?://", r"DownloadString|DownloadFile|Invoke-WebRequest|iwr\s", r"certutil.*-urlcache", r"bitsadmin.*/transfer", r"URLDownloadToFile", r"\|\s*(ba)?sh\b"], {"downloader": 5}),
+    ("ai_agent", "AI agent or LLM integration", "T1588.007", [r"api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis", r"ANTHROPIC_API_KEY|OPENAI_API_KEY|ARTEX_", r"mcpServers|modelcontextprotocol", r"\bclaude\b|\bgpt-4|\bllm\b", r"planner|worker.*agent"], {"ai_framework": 4}),
+    ("obfuscation", "Packing or obfuscation", "T1027", [r"\bUPX[0-9!]\b", r"MPRESS|Themida|VMProtect|ConfuserEx", r"FromBase64String|base64_decode|b64decode", r"\\x[0-9a-f]{2}\\x[0-9a-f]{2}\\x[0-9a-f]{2}", r"gzinflate|str_rot13"], {"loader": 2}),
+]
+PURPOSES = {
+    "tunnel": "Tunnel / proxy implant (covert access path into the network)",
+    "implant": "Remote access implant or C2 agent",
+    "webshell": "Web shell (remote control through web requests)",
+    "stealer": "Credential or data stealer",
+    "loader": "Loader / injector (runs hidden payloads)",
+    "downloader": "Downloader / dropper",
+    "exploit": "Privilege escalation exploit",
+    "scanner": "Scanner / brute-force or reconnaissance tool",
+    "lateral": "Lateral movement or credential relay tool",
+    "miner": "Crypto-miner",
+    "ransomware": "Ransomware or destructive tool",
+    "persistence": "Persistence installer",
+    "ai_framework": "AI agent or AI-driven attack framework component",
+}
+_RULES_C = [(i, n, t, [re.compile(p, re.I) for p in pats], w) for i, n, t, pats, w in RULES]
+
+URL_RE = re.compile(rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,200}")
+IP_RE = re.compile(rb"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
+DOM_RE = re.compile(rb"\b(?:[a-z0-9-]{1,63}\.)+(?:com|net|org|io|info|biz|xyz|top|ru|cn|bd|ir|kp|in|me|cc|tk|ml|ga|onion|site|online|club|dev|app|cloud|ai|co|us|uk|de|nl)\b", re.I)
+EMAIL_RE = re.compile(rb"[A-Za-z0-9._%+-]{2,64}@[A-Za-z0-9.-]{2,100}\.[A-Za-z]{2,10}")
+REG_RE = re.compile(rb"(?:HKLM|HKCU|HKEY_[A-Z_]+|SOFTWARE\\\\?Microsoft)\\\\?[A-Za-z0-9_ \\\\.-]{4,160}")
+PATH_RE = re.compile(rb"(?:/(?:etc|tmp|dev/shm|var|usr|opt|root|home|proc)/[A-Za-z0-9._/-]{2,120}|[A-Z]:\\\\[A-Za-z0-9 ._\\\\-]{3,160})")
+CMD_RE = re.compile(rb"(?:cmd(?:\.exe)? /c [^\x00\r\n]{3,160}|powershell[^\x00\r\n]{3,200}|/bin/(?:ba)?sh -c [^\x00\r\n]{3,200}|(?:curl|wget) [^\x00\r\n]{3,200})", re.I)
+KEY_RE = re.compile(rb"sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}")
+
+
+def entropy(b):
+    if not b:
+        return 0.0
+    c = [0] * 256
+    for x in b:
+        c[x] += 1
+    n = len(b)
+    return -sum(v / n * math.log2(v / n) for v in c if v)
+
+
+def strings_of(data, minlen=5, limit=200000):
+    out = re.findall(rb"[\x20-\x7e]{%d,}" % minlen, data[:MAX_READ])
+    out += [s.decode("utf-16le", "ignore").encode() for s in re.findall(rb"(?:[\x20-\x7e]\x00){%d,}" % minlen, data[:MAX_READ])]
+    return out[:limit]
+
+
+def ts_iso(t):
+    try:
+        if 0 < t < 4102444800:
+            return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        pass
+    return ""
+
+
+# --------------------------------------------------------------------------- format parsers
+def parse_pe(d):
+    r = {"format": "PE"}
+    off = struct.unpack_from("<I", d, 0x3C)[0]
+    if d[off:off + 4] != b"PE\0\0":
+        return r
+    mach, nsec, tstamp, _, _, optsz, chars = struct.unpack_from("<HHIIIHH", d, off + 4)
+    r["arch"] = {0x14c: "x86", 0x8664: "x64", 0x1c0: "ARM", 0xaa64: "ARM64"}.get(mach, hex(mach))
+    r["compiled"] = ts_iso(tstamp)
+    r["dll"] = bool(chars & 0x2000)
+    o = off + 24
+    magic = struct.unpack_from("<H", d, o)[0]
+    pe32p = magic == 0x20b
+    r["subsystem"] = {1: "native/driver", 2: "GUI", 3: "console"}.get(struct.unpack_from("<H", d, o + 68)[0], "other")
+    ddoff = o + (112 if pe32p else 96)
+    ndd = struct.unpack_from("<I", d, ddoff - 4)[0]
+    dirs = [struct.unpack_from("<II", d, ddoff + 8 * i) for i in range(min(ndd, 16))]
+    secs = []
+    so = o + optsz
+    for i in range(min(nsec, 40)):
+        name = d[so:so + 8].rstrip(b"\0").decode("latin-1", "ignore")
+        vsz, va, rsz, rptr = struct.unpack_from("<IIII", d, so + 8)
+        body = d[rptr:rptr + rsz]
+        secs.append({"name": name, "va": va, "vsize": vsz, "raw": rptr, "rsize": rsz, "entropy": round(entropy(body), 2)})
+        so += 40
+    r["sections"] = secs
+
+    def rva2off(rva):
+        for s in secs:
+            if s["va"] <= rva < s["va"] + max(s["vsize"], s["rsize"]):
+                return rva - s["va"] + s["raw"]
+        return None
+    imports = []
+    if len(dirs) > 1 and dirs[1][0]:
+        p = rva2off(dirs[1][0])
+        for _ in range(256):
+            if p is None or p + 20 > len(d):
+                break
+            ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", d, p)
+            if not name_rva:
+                break
+            no = rva2off(name_rva)
+            dll = d[no:d.index(b"\0", no)].decode("latin-1", "ignore") if no else "?"
+            t = rva2off(ilt or iat)
+            n = 0
+            while t and n < 400:
+                v = struct.unpack_from("<Q" if pe32p else "<I", d, t)[0]
+                if not v:
+                    break
+                if not (v >> (63 if pe32p else 31)) & 1:
+                    hn = rva2off(v & 0x7fffffff)
+                    if hn:
+                        fn = d[hn + 2:d.index(b"\0", hn + 2)].decode("latin-1", "ignore")
+                        imports.append(dll.lower() + "!" + fn)
+                t += 8 if pe32p else 4
+                n += 1
+            p += 20
+    r["imports"] = imports
+    r["dotnet"] = len(dirs) > 14 and dirs[14][0] != 0
+    r["signed_blob"] = len(dirs) > 4 and dirs[4][0] != 0
+    r["packed_hint"] = any(s["entropy"] > 7.2 for s in secs) or any(s["name"].upper().startswith("UPX") for s in secs)
+    return r
+
+
+def parse_elf(d):
+    r = {"format": "ELF"}
+    cls = d[4]
+    le = d[5] == 1
+    e = "<" if le else ">"
+    r["bits"] = 64 if cls == 2 else 32
+    etype, mach = struct.unpack_from(e + "HH", d, 16)
+    r["elf_type"] = {1: "relocatable", 2: "executable", 3: "shared object / PIE", 4: "core"}.get(etype, str(etype))
+    r["arch"] = {3: "x86", 62: "x64", 40: "ARM", 183: "ARM64", 8: "MIPS", 20: "PowerPC", 21: "PPC64", 243: "RISC-V"}.get(mach, str(mach))
+    try:
+        if cls == 2:
+            shoff = struct.unpack_from(e + "Q", d, 0x28)[0]
+            shentsize, shnum, shstrndx = struct.unpack_from(e + "HHH", d, 0x3A)
+        else:
+            shoff = struct.unpack_from(e + "I", d, 0x20)[0]
+            shentsize, shnum, shstrndx = struct.unpack_from(e + "HHH", d, 0x2E)
+        secs = []
+        if shoff and shnum < 200:
+            def sh(i):
+                b = shoff + i * shentsize
+                if cls == 2:
+                    nm, typ, _, _, off, sz = struct.unpack_from(e + "IIQQQQ", d, b)
+                else:
+                    nm, typ, _, _, off, sz = struct.unpack_from(e + "IIIIII", d, b)
+                return nm, typ, off, sz
+            _, _, stroff, _ = sh(shstrndx)
+            for i in range(shnum):
+                nm, typ, off, sz = sh(i)
+                name = d[stroff + nm:d.find(b"\0", stroff + nm)].decode("latin-1", "ignore")
+                secs.append({"name": name, "size": sz, "entropy": round(entropy(d[off:off + min(sz, 4 << 20)]), 2) if typ != 8 else 0})
+        r["sections"] = secs
+        names = {s["name"] for s in secs}
+        r["stripped"] = ".symtab" not in names
+        r["static"] = ".interp" not in names and ".dynamic" not in names
+    except Exception:
+        pass
+    r["packed_hint"] = b"UPX!" in d[:4096] or b"UPX!" in d[-4096:]
+    return r
+
+
+def toolchain(d, s_joined):
+    hints = []
+    m = re.search(rb"go1\.\d+(\.\d+)?", d)
+    if b"\xff Go buildinf:" in d or b"runtime.goexit" in d or m:
+        hints.append("Go" + (" " + m.group(0).decode() if m else ""))
+        mm = re.search(rb"\bpath\s+([\w./-]{3,120})", d)
+        if mm:
+            hints.append("Go module " + mm.group(1).decode("latin-1"))
+    if b"rustc/" in d or b"/rustc/" in d or b"panicked at" in d:
+        hints.append("Rust")
+    if b"PyInstaller" in d or b"_MEIPASS" in d:
+        hints.append("Python (PyInstaller)")
+    if b"Nim" in d and b"nimMain" in d:
+        hints.append("Nim")
+    if b"mscoree.dll" in d:
+        hints.append(".NET")
+    if b"Delphi" in d or b"Borland" in d:
+        hints.append("Delphi")
+    return hints
+
+
+def detect_type(path, d):
+    if d[:2] == b"MZ":
+        return "PE"
+    if d[:4] == b"\x7fELF":
+        return "ELF"
+    if d[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+        return "Mach-O"
+    if d[:2] == b"PK":
+        return "ZIP/JAR"
+    if d[:2] == b"#!":
+        return "script:" + d[:80].split(b"\n")[0].decode("latin-1", "ignore")
+    low = path.lower()
+    for ext, t in ((".ps1", "PowerShell"), (".psm1", "PowerShell"), (".bat", "Batch"), (".cmd", "Batch"), (".vbs", "VBScript"),
+                   (".js", "JScript/JavaScript"), (".hta", "HTA"), (".py", "Python"), (".pl", "Perl"), (".sh", "Shell"),
+                   (".php", "PHP"), (".jsp", "JSP"), (".jspx", "JSP"), (".aspx", "ASP.NET"), (".ashx", "ASP.NET"), (".asp", "ASP")):
+        if low.endswith(ext):
+            return "script:" + t
+    if d[:5] == b"REDIS":
+        return "Redis RDB"
+    return "data"
+
+
+def analyse_bytes(path, d):
+    info = {"path": path, "size": len(d), "sha256": hashlib.sha256(d).hexdigest(), "md5": hashlib.md5(d).hexdigest(),
+            "entropy": round(entropy(d[:8 << 20]), 2)}
+    t = detect_type(path, d)
+    info["ftype"] = t
+    try:
+        if t == "PE":
+            info.update(parse_pe(d))
+        elif t == "ELF":
+            info.update(parse_elf(d))
+        elif t == "ZIP/JAR":
+            z = zipfile.ZipFile(io.BytesIO(d))
+            names = z.namelist()
+            info["entries"] = len(names)
+            info["notable_entries"] = [n for n in names if re.search(r"\.(jsp|jspx|class|sh|ps1|exe|dll|so)$", n, re.I)][:60]
+            extra = b""
+            for n in names:
+                if re.search(r"\.(jsp|jspx|xml|properties|MF)$", n, re.I) and z.getinfo(n).file_size < 2 << 20:
+                    extra += z.read(n) + b"\n"
+            d = d + extra
+    except Exception as ex:
+        info["parse_error"] = str(ex)[:200]
+    ss = strings_of(d)
+    joined = b"\n".join(ss)
+    info["toolchain"] = toolchain(d, joined)
+    txt = joined.decode("latin-1", "ignore") + "\n" + "\n".join(info.get("imports", []))
+    ind = {}
+    for k, rx in (("urls", URL_RE), ("ips", IP_RE), ("domains", DOM_RE), ("emails", EMAIL_RE), ("registry", REG_RE), ("paths", PATH_RE), ("commands", CMD_RE), ("secrets", KEY_RE)):
+        vals = []
+        for m in rx.findall(joined):
+            v = m.decode("latin-1", "ignore")
+            if k == "ips" and (v.startswith("0.") or v.endswith(".0.0") or v in ("127.0.0.1", "255.255.255.255")):
+                continue
+            if k == "secrets":
+                v = v[:14] + "..."
+            if v not in vals:
+                vals.append(v)
+            if len(vals) >= 25:
+                break
+        if vals:
+            ind[k] = vals
+    info["indicators"] = ind
+    caps, scores = [], {}
+    for rid, name, tech, pats, weights in _RULES_C:
+        hits = []
+        for p in pats:
+            m = p.search(txt)
+            if m:
+                hits.append(m.group(0)[:80])
+        if hits:
+            caps.append({"id": rid, "name": name, "attack": tech, "evidence": hits[:4]})
+            for k, w in weights.items():
+                scores[k] = scores.get(k, 0) + w * min(len(hits), 3)
+    if info.get("packed_hint"):
+        caps.append({"id": "packed", "name": "High-entropy or packed sections", "attack": "T1027.002", "evidence": [s["name"] + " entropy " + str(s["entropy"]) for s in info.get("sections", []) if s.get("entropy", 0) > 7.2][:3]})
+        scores["loader"] = scores.get("loader", 0) + 2
+    info["capabilities"] = caps
+    if scores:
+        best = sorted(scores.items(), key=lambda kv: -kv[1])
+        top, sc = best[0]
+        if sc < 5:
+            info["purpose"] = "No clear malicious purpose (only generic capabilities)"
+            info["purpose_key"] = "generic"
+            info["confidence"] = "low"
+            info["secondary"] = []
+            info["reasoning"] = "Generic capabilities only: " + "; ".join(c["name"] for c in caps[:5])
+            return info
+        conf = "high" if sc >= 10 else "medium"
+        info["purpose"] = PURPOSES[top]
+        info["purpose_key"] = top
+        info["confidence"] = conf
+        info["secondary"] = [PURPOSES[k] for k, v in best[1:3] if v >= 4]
+        info["reasoning"] = "; ".join("%s (%s)" % (c["name"], ", ".join(c["evidence"][:2])) for c in caps[:5])
+    else:
+        info["purpose"] = "No malicious capability recognised"
+        info["confidence"] = "low"
+        info["reasoning"] = "No capability rule matched; review manually if the file is unexpected."
+    return info
+
+
+def analyse_path(path):
+    with open(path, "rb") as fh:
+        d = fh.read(MAX_READ)
+    return analyse_bytes(path, d)
+
+
+def decode_sample(blob):
+    """Samples collected by host scripts are XOR-encoded with key 0x5A after an 'HCATSMP1' header."""
+    if blob[:8] != b"HCATSMP1":
+        return blob
+    return bytes(b ^ 0x5A for b in blob[8:])
+
+
+# ---------------------------------------------------------------------------- HCAT v2 hub export (Linux)
+# Read-only. Writes structured exports for HCAT Hub under raw/hub and file dossiers under raw/files.
+# Never copies credential material. Samples (only with -s) are XOR-neutralised and size-capped.
+import csv as _csv
+import glob as _glob
+import gzip as _gzip
+import os as _os
+import pwd as _pwd
+import re as _re
+import socket as _socket
+import stat as _stat
+import subprocess as _sp
+import time as _time
+
+OUT, DAYS, SAMPLES, VER, IOCDIR = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "1", sys.argv[4], sys.argv[5]
+RAW = _os.path.join(OUT, "raw")
+HUB = _os.path.join(RAW, "hub")
+FDIR = _os.path.join(RAW, "files")
+for d in (HUB, FDIR):
+    _os.makedirs(d, exist_ok=True)
+NOW = _time.time()
+SINCE = NOW - DAYS * 86400
+SECRET = _re.compile(r"(/etc/(g?shadow|sudoers)|id_(rsa|dsa|ecdsa|ed25519)\b|\.pem$|\.key$|\.p12$|\.pfx$|\.kdbx$|credentials|\.env$|\.netrc$|\.pgpass$|kubeconfig|/\.kube/config|/\.aws/|/\.docker/config\.json|\.git-credentials|wallet|\.ovpn$)", re.I)
+SKIP = _re.compile(r"^/(proc|sys|dev)/|^/etc/(passwd|group|hosts|hostname|environment|resolv\.conf|fstab|os-release|issue|motd|login\.defs|nsswitch\.conf|sudoers(\.d/.*)?)$|_history$|/authorized_keys2?$|/known_hosts$|\.(log|txt|csv|conf|cfg|ini|xml|json|yml|yaml|md|html?|service|socket|timer|target|mount)$")
+HCADIR = _re.compile(r"/HCA_[^/]+_\d{8}T\d{6}Z(/|\.tar\.gz$)|/hcat_hub/|/samples/[0-9a-f]{64}\.bin$")
+INTERP = _re.compile(r"/(python[\d.]*|perl[\d.]*|ruby[\d.]*|node|nodejs|java|php[\d.]*|bash|dash|sh|zsh|busybox|lua[\d.]*|pwsh)$")
+EXECX = _re.compile(r"\.(sh|bash|py|pl|rb|php\d?|phtml|jsp|jspx|war|jar|so(\.\d+)*|ko|elf|bin|run|js|lua|exe|dll|ps1)$", _re.I)
+
+
+def exec_like(p, st):
+    if st.st_mode & 0o111 or EXECX.search(p):
+        return True
+    try:
+        with open(p, "rb") as fh:
+            h = fh.read(4)
+        return h[:4] == b"\x7fELF" or h[:2] == b"#!"
+    except OSError:
+        return False
+
+
+def owner_pkg(p):
+    out = run(["dpkg", "-S", p], 20) if _os.path.exists("/usr/bin/dpkg") else run(["rpm", "-qf", p], 20) if _os.path.exists("/usr/bin/rpm") else ""
+    out = out.strip().splitlines()[0] if out.strip() else ""
+    if not out or "not owned" in out or "no path found" in out:
+        return None
+    return out.split(":")[0] if ":" in out else out
+
+
+def iso(t):
+    return _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(t)) if t else None
+
+
+def run(cmd, timeout=60):
+    try:
+        return _sp.run(cmd, stdout=_sp.PIPE, stderr=_sp.DEVNULL, timeout=timeout).stdout.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def wjsonl(name, rows):
+    with open(_os.path.join(HUB, name), "w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+
+
+# host.json
+ips = sorted(set(_re.findall(r"inet6? ([0-9a-f.:]+)/", run(["ip", "-o", "addr"])) ) - {"127.0.0.1", "::1"})
+osn = ""
+try:
+    osn = _re.search(r'PRETTY_NAME="?([^"\n]+)', open("/etc/os-release").read()).group(1)
+except Exception:
+    pass
+host = _socket.gethostname()
+roles = [r for r, p in (("web", "/etc/nginx"), ("web", "/etc/apache2"), ("web", "/etc/httpd"), ("database", "/etc/mysql"), ("database", "/var/lib/pgsql"),
+                        ("database", "/etc/postgresql"), ("container host", "/var/lib/docker"), ("kubernetes node", "/etc/kubernetes")) if _os.path.exists(p)]
+with open(_os.path.join(HUB, "host.json"), "w") as fh:
+    json.dump({"hostname": host, "fqdn": _socket.getfqdn(), "ips": [i for i in ips if not i.startswith("fe80")], "os": osn, "kernel": _os.uname().release,
+               "role": ", ".join(sorted(set(roles))), "collected": iso(NOW), "window_days": DAYS, "hca_version": VER}, fh)
+
+# logons from sshd (journal with ISO time first, then auth log files)
+ACC = _re.compile(r"Accepted (\S+) for (?:invalid user )?(\S+) from (\S+) port (\d+)")
+FAIL = _re.compile(r"Failed (\S+) for (?:invalid user )?(\S+) from (\S+) port (\d+)")
+logons, fails = [], {}
+txt = run(["journalctl", "--no-pager", "-o", "short-iso", "--since", "-%dd" % DAYS, "_COMM=sshd"], 120) + run(["journalctl", "--no-pager", "-o", "short-iso", "--since", "-%dd" % DAYS, "_COMM=sshd-session"], 120)
+src_lines = txt.splitlines()
+if not src_lines:
+    for p in sorted(_glob.glob("/var/log/auth.log*") + _glob.glob("/var/log/secure*")):
+        try:
+            op = _gzip.open if p.endswith(".gz") else open
+            with op(p, "rt", errors="replace") as fh:
+                src_lines += fh.read().splitlines()
+        except Exception:
+            pass
+year = _time.gmtime().tm_year
+for ln in src_lines:
+    m = ACC.search(ln) or FAIL.search(ln)
+    if not m:
+        continue
+    ts = ln[:25].split(" ")[0] if ln[:4].isdigit() else " ".join(ln.split()[:3])
+    if ACC.search(ln):
+        logons.append({"ts": ts, "kind": "logon", "src_ip": m.group(3), "usr": m.group(2), "process": "sshd", "dst_port": 22, "detail": "ssh accepted %s" % m.group(1)})
+    else:
+        k = (m.group(2), m.group(3))
+        f = fails.setdefault(k, {"ts": ts, "kind": "logon_fail", "src_ip": m.group(3), "usr": m.group(2), "process": "sshd", "dst_port": 22, "n": 0})
+        f["n"] += 1
+for f in fails.values():
+    for i in range(min(f["n"], 50)):
+        logons.append({"ts": f["ts"], "kind": "logon_fail", "src_ip": f["src_ip"], "usr": f["usr"], "process": "sshd", "dst_port": 22, "detail": "ssh failed (%d in window)" % f["n"]})
+wjsonl("logons.jsonl", logons[:50000])
+
+# connections and processes (point in time)
+conns = []
+for ln in run(["ss", "-tunapH"]).splitlines():
+    p = ln.split()
+    if len(p) < 6 or p[1] not in ("ESTAB", "SYN-SENT"):
+        continue
+    la, ra = p[4].rsplit(":", 1), p[5].rsplit(":", 1)
+    proc = _re.search(r'"([^"]+)",pid=(\d+)', ln)
+    conns.append({"ts": iso(NOW), "kind": "net_conn", "src_ip": la[0].strip("[]"), "dst_ip": ra[0].strip("[]"), "dst_port": int(ra[1]) if ra[1].isdigit() else None,
+                  "process": proc.group(1) if proc else None, "detail": "%s %s:%s -> %s:%s pid %s" % (p[0], la[0], la[1], ra[0], ra[1], proc.group(2) if proc else "?")})
+if not conns:
+    import struct as _struct
+    def _hexip(h):
+        if len(h) == 8:
+            return _socket.inet_ntoa(_struct.pack("<I", int(h, 16)))
+        return _socket.inet_ntop(_socket.AF_INET6, b"".join(_struct.pack("<I", int(h[i:i + 8], 16)) for i in range(0, 32, 8)))
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            for ln in open(f).read().splitlines()[1:]:
+                p = ln.split()
+                if p[3] not in ("01", "02"):
+                    continue
+                (la, lp), (ra, rp) = [x.split(":") for x in (p[1], p[2])]
+                conns.append({"ts": iso(NOW), "kind": "net_conn", "src_ip": _hexip(la), "dst_ip": _hexip(ra), "dst_port": int(rp, 16), "process": None,
+                              "detail": "tcp %s:%d -> %s:%d (from %s)" % (_hexip(la), int(lp, 16), _hexip(ra), int(rp, 16), f)})
+        except Exception:
+            pass
+wjsonl("connections.jsonl", conns)
+btime = 0
+try:
+    btime = int(_re.search(r"btime (\d+)", open("/proc/stat").read()).group(1))
+    hz = _os.sysconf("SC_CLK_TCK")
+except Exception:
+    hz = 100
+procs, running = [], {}
+for pid in _os.listdir("/proc"):
+    if not pid.isdigit():
+        continue
+    try:
+        st = open("/proc/%s/stat" % pid).read()
+        start = btime + int(st.rsplit(")", 1)[1].split()[19]) / hz
+        exe = _os.readlink("/proc/%s/exe" % pid) if _os.path.exists("/proc/%s/exe" % pid) else ""
+        cmd = open("/proc/%s/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        uid = _os.stat("/proc/%s" % pid).st_uid
+        try:
+            user = _pwd.getpwuid(uid).pw_name
+        except KeyError:
+            user = str(uid)
+        exe_clean = exe.replace(" (deleted)", "")
+        running.setdefault(exe_clean, []).append(start)
+        procs.append({"ts": iso(start), "kind": "process", "usr": user, "process": exe, "detail": cmd[:500] + (" [binary deleted]" if exe.endswith("(deleted)") else "")})
+    except Exception:
+        continue
+wjsonl("processes.jsonl", procs)
+
+# ---------------------------------------------------------------------------- file dossiers
+cands = []
+
+
+def addc(p, why):
+    p = p.strip().rstrip(",;:)'\"")
+    if not p.startswith("/"):
+        return
+    p = _os.path.realpath(p)
+    if SKIP.search(p) or p.startswith(OUT) or SECRET.search(p) or HCADIR.search(p):
+        return
+    if any(c[0] == p for c in cands):
+        return
+    try:
+        st = _os.stat(p)
+        if _stat.S_ISREG(st.st_mode) and exec_like(p, st):
+            cands.append((p, why))
+    except OSError:
+        pass
+
+
+PATHRX = _re.compile(r"(/(?:[\w.@+-]+/)*[\w.@+-]+)")
+try:
+    with open(_os.path.join(OUT, "findings.csv"), newline="", errors="replace") as fh:
+        for r in _csv.reader(fh):
+            if len(r) >= 4 and r[0] in ("HIGH", "MEDIUM"):
+                for p in PATHRX.findall(r[3]):
+                    addc(p, "%s finding: %s" % (r[0], r[2]))
+except Exception:
+    pass
+for name, why in (("temp-executables.txt", "executable in temporary directory"), ("hidden-executables.txt", "hidden executable"), ("ioc-name-hits.txt", "IOC name match")):
+    try:
+        for ln in open(_os.path.join(RAW, name), errors="replace"):
+            for p in PATHRX.findall(ln.split("|")[1] if "|" in ln else ln):
+                addc(p, why)
+    except Exception:
+        pass
+for exe in running:
+    if exe and not INTERP.search(exe) and _re.match(r"^/(tmp|var/tmp|dev/shm|run/shm|home/[^/]+/\.|root/\.|opt/[^/]+/\.|usr/local/bin)", exe):
+        addc(exe, "running from unusual location")
+for p in (_glob.glob("/etc/cron.d/*") + _glob.glob("/var/spool/cron/*") + _glob.glob("/var/spool/cron/crontabs/*") + _glob.glob("/etc/systemd/system/*.service")):
+    try:
+        if _os.stat(p).st_mtime >= SINCE:
+            addc(p, "persistence file changed within window")
+            for t in PATHRX.findall(open(p, errors="replace").read()):
+                addc(t, "target of persistence entry %s" % p)
+    except Exception:
+        pass
+cands = cands[:200]
+
+# execution evidence sources
+audit = []
+for p in sorted(_glob.glob("/var/log/audit/audit.log*")):
+    try:
+        with open(p, errors="replace") as fh:
+            audit += [ln for ln in fh if "type=EXECVE" in ln or "type=SYSCALL" in ln and "exe=" in ln]
+    except Exception:
+        pass
+hist = {}
+for p in _glob.glob("/root/.*_history") + _glob.glob("/home/*/.*_history"):
+    try:
+        hist[p] = open(p, errors="replace").read()
+    except Exception:
+        pass
+refs = {}
+for p in (_glob.glob("/etc/cron*/*") + _glob.glob("/var/spool/cron/*") + _glob.glob("/var/spool/cron/crontabs/*") + _glob.glob("/etc/systemd/system/*") +
+          _glob.glob("/etc/systemd/system/*/*") + _glob.glob("/etc/rc.local") + _glob.glob("/etc/profile.d/*") + _glob.glob("/etc/ld.so.preload")):
+    try:
+        if _os.path.isfile(p) and _os.path.getsize(p) < 1 << 20:
+            refs[p] = open(p, errors="replace").read()
+    except Exception:
+        pass
+
+SAMPLE_MAX, TOTAL_MAX = 20 << 20, 200 << 20
+total = 0
+if SAMPLES:
+    _os.makedirs(_os.path.join(OUT, "samples"), exist_ok=True)
+with open(_os.path.join(FDIR, "files.jsonl"), "w") as out:
+    for p, why in cands:
+        try:
+            st = _os.stat(p)
+            info = analyse_path(p)
+        except Exception as ex:
+            continue
+        ev, times = [], []
+        if p in running:
+            ev.append("running now (%d process(es))" % len(running[p]))
+            times += running[p]
+        a = [ln for ln in audit if p in ln]
+        for ln in a:
+            m = _re.search(r"audit\((\d+)\.", ln)
+            if m:
+                times.append(int(m.group(1)))
+        if a:
+            ev.append("auditd: %d records" % len(a))
+        hh = [h for h, t in hist.items() if p in t or _os.path.basename(p) in t.split()]
+        if hh:
+            ev.append("named in shell history: " + ", ".join(hh[:3]))
+        rr = [r for r, t in refs.items() if p in t]
+        if rr:
+            ev.append("referenced by: " + ", ".join(rr[:4]))
+        if st.st_atime > st.st_mtime + 1 and st.st_atime >= SINCE:
+            ev.append("last access %s (atime; may reflect reads, not runs)" % iso(st.st_atime))
+        bt = None
+        try:
+            bt = getattr(st, "st_birthtime", None) or None
+        except Exception:
+            pass
+        rec = dict(info)
+        pkg = None if _re.match(r"^/(tmp|var/tmp|dev/shm|run)/", p) else owner_pkg(p)
+        if INTERP.search(p) and not _re.match(r"^/(tmp|var/tmp|dev/shm|run)/", p):
+            rec["interpreter"] = True
+            if rec.get("confidence") in ("high", "medium"):
+                rec["reasoning"] = "Script interpreter or shell: its strings match many rules by design. %s" % rec.get("reasoning", "")
+                rec["confidence"] = "low"
+        if pkg:
+            rec["packaged"] = pkg
+            ev.append("installed by package %s" % pkg)
+            if rec.get("confidence") in ("high", "medium") and "IOC" not in why:
+                rec["reasoning"] = "Owned by package %s, so its capabilities are expected unless package verification failed. %s" % (pkg, rec.get("reasoning", ""))
+                rec["confidence"] = "low"
+        rec.update({"path": p, "size": st.st_size, "modified": iso(st.st_mtime), "changed": iso(st.st_ctime), "accessed": iso(st.st_atime),
+                    "created": iso(bt) if bt else iso(min(st.st_mtime, st.st_ctime)), "first_exec": iso(min(times)) if times else None,
+                    "last_exec": iso(max(times)) if times else None, "exec_count": len(a) or (len(running.get(p, [])) or None), "exec_evidence": ev,
+                    "owner": st.st_uid, "mode": oct(st.st_mode & 0o7777), "reason": why})
+        if SAMPLES and not pkg and not SECRET.search(p) and st.st_size <= SAMPLE_MAX and total + st.st_size <= TOTAL_MAX and (
+                rec.get("confidence") in ("high", "medium") or "IOC" in why or "temporary" in why or "persistence" in why):
+            try:
+                with open(p, "rb") as fh:
+                    d = fh.read()
+                with open(_os.path.join(OUT, "samples", rec["sha256"] + ".bin"), "wb") as fh:
+                    fh.write(b"HCATSMP1" + bytes(x ^ 0x5A for x in d))
+                total += len(d)
+                rec["sample"] = True
+            except Exception:
+                pass
+        out.write(json.dumps(rec) + "\n")
+print("hub export: %d logons, %d connections, %d processes, %d file dossiers, %d MB samples" % (len(logons), len(conns), len(procs), len(cands), total >> 20))
+
+HCA_HUBPY
+  TO 1800 nice -n 19 "$HPY" "$OUT/.hca_hub.py" "$OUT" "$DAYS" "$SAMPLES" "$VERSION" "$IOCDIR" >> "$RAW/hub/export.log" 2>&1 || say "   hub export finished with errors (see raw/hub/export.log)"
+  rm -f "$OUT/.hca_hub.py"
+  [[ $SAMPLES -eq 1 ]] && say "   neutralised samples (XOR 0x5A, header HCATSMP1) written to samples/; do not open them on a workstation"
+else
+  # Minimal export without Python
+  printf '{"hostname":"%s","ips":[%s],"os":"%s","collected":"%s","hca_version":"%s"}\n' "$HOST" \
+    "$(ip -o -4 addr 2>/dev/null | awk '{split($4,a,"/"); if (a[1]!="127.0.0.1") printf "%s\"%s\"", (n++?",":""), a[1]}')" \
+    "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}" | tr -d '"\\')" "$(date -u +%FT%TZ)" "$VERSION" > "$RAW/hub/host.json"
+  say "   python3 not found: only host.json exported (file dossiers need python3)"
+fi
+
+# -----------------------------------------------------------------------------
 cp "$F" "$RAW/findings-base.csv"
 cp "$IOCDIR/iocs.csv" "$RAW/iocs-used.csv" 2>/dev/null
 H=$(grep -c '^"HIGH"' "$F"); M=$(grep -c '^"MEDIUM"' "$F"); L=$(grep -c '^"LOW"' "$F"); I=$(grep -c '^"INFO"' "$F")
@@ -2158,3 +2823,13 @@ tar -czf "$OUT.tar.gz" -C "$(dirname "$OUT")" "$(basename "$OUT")" 2>/dev/null
 say "Done. Verdict: $VERDICT (HIGH $H, MEDIUM $M, LOW $L)"
 say "Report: $OUT/report.pdf and $OUT/report.html"
 say "Send to your incident handler: $OUT.tar.gz  (sha256 $(sha256sum "$OUT.tar.gz" 2>/dev/null | cut -d' ' -f1))"
+if [[ -n "$UPURL" ]]; then
+  say "Uploading $(basename "$OUT").tar.gz to HCAT Hub"
+  if HAVE curl; then
+    curl -sS --fail -k -H "Authorization: Bearer $UPTOKEN" --data-binary @"$OUT.tar.gz" "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
+  elif HAVE wget; then
+    wget -q --no-check-certificate --header="Authorization: Bearer $UPTOKEN" --post-file="$OUT.tar.gz" -O - "$UPURL?name=$(basename "$OUT").tar.gz" >&3 2>&3 && say "   uploaded" || say "   upload failed: copy the archive to the hub by hand"
+  else
+    say "   neither curl nor wget found: copy the archive to the hub by hand"
+  fi
+fi

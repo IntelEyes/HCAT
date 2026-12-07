@@ -1,12 +1,19 @@
 # HCAT: Host Compromise Assessment Toolkit
 
-**Version 1.0** · GPL-3.0 · Windows and Linux/Unix
+**Version 2.0** · GPL-3.0 · Windows and Linux/Unix · HCAT Hub for multi-host and network correlation
 
 HCAT is a read-only compromise assessment toolkit for incident responders and system administrators.
 Run one script on a server or workstation and get a reasoned report in **PDF, HTML and CSV** that says
 whether the host shows signs of compromise, what was found, the evidence behind each finding, why it
 matters, which MITRE ATT&CK technique it maps to, and what to do next. Findings are then correlated into
 an attack narrative with a risk score, the probable initial access, and vulnerability-to-exploitation chains.
+
+Version 2.0 adds **HCAT Hub**, which joins the reports from many hosts with NetFlow/IPFIX, Zeek, Suricata,
+firewall, proxy, DNS, Windows event and SIEM data to rebuild the whole incident: attack paths and graphs,
+device-to-device infection order, lateral movement, compromised accounts, initial access, persistence,
+an analysis of every suspicious binary (purpose, capabilities, execution times), a timeline, root cause
+analysis, a NIST SP 800-61r3 response plan and an SP 800-86 forensic record. It runs standalone on one
+analyst laptop or as a central dashboard that hosts and collectors feed.
 
 It was built during the response to a series of intrusions that combined web application exploitation,
 web shells, root and SYSTEM persistence, mesh-VPN tunnels, NTLM relay and **AI-assisted attack tooling**
@@ -35,7 +42,80 @@ sudo sh run-hca.sh -d 30 -o /var/tmp
 ```
 The launcher re-runs with sudo, checks bash and free space, and repairs Windows line endings.
 
-**Many hosts:** collect the archives and run `python3 hca-merge.py ./collected -o fleet_report`.
+**New host options in 2.0** (all off by default)
+
+| Windows | Linux | Effect |
+|---|---|---|
+| `-CollectSamples` | `-s` | Keep neutralised copies of suspicious executables and scripts (XOR 0x5A after an `HCATSMP1` header; 20 MB each, 200 MB total; credential stores and package-owned files are never copied) |
+| `-UploadUrl URL -UploadToken T` | `-u URL -t T` | Send the archive to HCAT Hub when finished |
+
+Every run now also writes `raw/hub/` (host facts, logons, events, connections, processes as JSON lines) and
+`raw/files/files.jsonl` (a dossier per suspicious file: hashes, type, compile time, signer, imports, capabilities,
+inferred purpose with reasoning, and execution evidence from Prefetch, BAM, Sysmon/4688, auditd, running processes,
+shell history and persistence references).
+
+**Many hosts:** use HCAT Hub (below). The v1 merger `hca-merge.py` is still included.
+
+## HCAT Hub (multi-host and network correlation)
+
+Python 3.8+ standard library only; no installation. Optional: `pip install python-evtx` to read raw `.evtx` files.
+
+**Standalone (isolated, offline)**: copy archives and logs to an analyst machine and run
+```bash
+python3 hub/hcat-hub.py all ./case ./evidence-folder          # init, ingest, analyse, report
+python3 hub/hcat-hub.py analyse ./case --iocs hca-iocs.csv     # re-run after adding evidence
+```
+Open `case/reports/case-report.html` (also `case-report.pdf`, CSV exports, SVG graphs and `analysis.json`).
+
+**Centralised**: one hub per incident, reachable by the hosts in scope
+```bash
+python3 hub/hcat-hub.py init ./case --name "DC intrusion" --internal 10.0.0.0/8,172.16.0.0/12 --detected 2026-12-05T08:00:00Z
+python3 hub/hcat-hub.py serve ./case --listen 0.0.0.0:8765 --cert hub.crt --key hub.key \
+        --netflow 0.0.0.0:2055 --syslog 0.0.0.0:5514
+```
+The command prints a dashboard link with an access token. Hosts upload with `-UploadUrl/-u`, analysts upload
+files in the dashboard, switches and routers export NetFlow v5/v9 or IPFIX to UDP 2055, firewalls send syslog to
+5514, and SIEM data is pulled on demand:
+```bash
+python3 hub/hcat-hub.py pull elastic ./case --url https://es:9200 --index 'logs-*' --since 14d --api-key ...
+python3 hub/hcat-hub.py pull splunk  ./case --url https://splunk:8089 --search 'search index=netflow OR index=wineventlog' --token ...
+```
+The hub re-analyses automatically when new evidence arrives and every five minutes while collectors run.
+
+| Input | Formats |
+|---|---|
+| Host evidence | HCAT archives v1 and v2 (`HCA_*.zip`, `HCA_*.tar.gz`), read in memory, never extracted |
+| Flows | nfdump CSV (`nfdump -o csv`), live NetFlow v5/v9 and IPFIX, Zeek `conn.log` (TSV or JSON), Suricata `eve.json`, Sysmon event 3 |
+| Firewall and proxy | FortiGate, Palo Alto (traffic CSV), Cisco ASA/FTD, pfSense/OPNsense, Squid |
+| DNS | Zeek/Suricata DNS, BIND query log, Windows DNS debug log, Sysmon event 22 |
+| Windows events | `.evtx` (with python-evtx) or `wevtutil qe ... /f:xml` exports: 4624/4625/4648/4672/4688/4697/4698/4720/4728/4732/4756/1102/7045/1149, Sysmon 1/3/8/10/11/13/22 |
+| SIEM | Elasticsearch/OpenSearch (ECS, Winlogbeat, Filebeat, Packetbeat), Splunk export, any JSON lines with common field names |
+
+What the analysis produces, each with confidence, reasoning and evidence references:
+
+| View | Content |
+|---|---|
+| Executive summary | Severity, key judgements, plain-language account, attack graph, kill chain phases |
+| Attack path | Time-ordered paths from attacker infrastructure, infection order (patient zero and parent of every host) |
+| Hosts, Lateral movement | Status per host, host-by-tactic heatmap, every movement link (logons, admin protocols, relays, shared tools), discovery fan-out |
+| Timeline | Swimlanes per host, activity per day, every event in UTC (file system times flagged as alterable) |
+| Users | Accounts used from attacker infrastructure or along the lateral path, new accounts, brute force that succeeded |
+| Persistence | Every mechanism by type with removal guidance |
+| Files and binaries | Purpose, capabilities, indicators, first and last execution, the same file on several hosts |
+| Network | Beaconing (interval regularity), exfiltration volume, tunnels and relays, DNS tunnelling and DGA signs, HTTP indicators, IDS alerts, IOC hits |
+| Initial access, Root cause | Ranked entry vectors; direct cause, five whys, root causes and contributing factors mapped to NIST CSF 2.0 |
+| Response plan, Forensics | NIST SP 800-61r3 actions with targets from the case; SP 800-86 chain of custody, methods, gaps and limitations |
+
+**Online enrichment** is off. With `--online` the hub sends only public IP addresses and file hashes to CISA KEV,
+Shodan InternetDB and, if keys are set (`ABUSEIPDB_KEY`, `ABUSECH_KEY`, `VT_KEY`), AbuseIPDB, ThreatFox,
+MalwareBazaar and VirusTotal. Internal addresses, host names, user names and file contents never leave the hub.
+
+Other commands: `hcat-hub.py file sample.bin` analyses a file or neutralised sample offline;
+`python3 -m unittest discover -s hub/tests` runs the self-tests on a synthetic case.
+
+**Hub security:** the dashboard binds to 127.0.0.1 unless told otherwise, needs the token for every request, and
+should use `--cert/--key` when hosts upload across the network. The case folder holds sensitive evidence; keep it
+on encrypted storage.
 
 ## What it checks
 
@@ -67,6 +147,7 @@ HCA_<host>_<UTC>.zip / .tar.gz
 ## Safety
 
 - Read-only: no deletion, quarantine, registry or service changes; nothing is downloaded and no network connections are made
+  unless you ask for an upload to HCAT Hub
   (on SQL Server hosts the Windows script runs read-only queries against the local instance).
 - Suspicious files are hashed and read as text, never executed. Credential files are never copied; API keys are masked.
 - Runs at low CPU and disk priority. Write output to a USB drive or share on suspected hosts.
@@ -86,7 +167,8 @@ Types: `ip`, `cidr`, `domain`, `sha256`, `name` (regex on full path), `string` (
 | `Run-HCA.cmd`, `hca-windows.ps1`, `Sign-HCA.ps1` | Windows launcher, assessment script, signing helper |
 | `run-hca.sh`, `hca-linux.sh` | Linux launcher and assessment script |
 | `hca-iocs.csv` | Built-in indicator set (editable copy) |
-| `hca-merge.py` | Fleet merger |
+| `hca-merge.py` | Fleet merger (v1) |
+| `hub/` | HCAT Hub: `hcat-hub.py` launcher, `hcat_hub/` package, `tests/` with a synthetic case generator |
 | `docs/HCAT-Field-Guide.docx` | Step-by-step run guide and troubleshooting |
 | `build/` | Sources: script templates, detection chunks, knowledge base (`kb.py`), report generator (`report.py`), `build.py` |
 | `SHA256SUMS.txt` | Checksums of the release files |
@@ -94,11 +176,14 @@ Types: `ip`, `cidr`, `domain`, `sha256`, `name` (regex on full path), `string` (
 To change detections or report text, edit files in `build/` and run `python3 build/build.py`; it regenerates
 `hca-linux.sh`, `hca-windows.ps1` and `hca-iocs.csv` in the repository root.
 
-## Testing status (v1.0)
+## Testing status (v2.0)
 
-The Linux script was run end to end against planted stand-ins for the attacker artefacts. The Windows script
-passes a full syntax parse but should be tested on a domain controller, an IIS server and a SQL Server host in
-your environment before wide use. Please report issues through GitHub.
+The Linux script was run end to end against planted stand-ins for the attacker artefacts. HCAT Hub was tested
+with those archives and with a synthetic four-host case (documentation address ranges) covering NetFlow CSV,
+live NetFlow v5 and IPFIX, syslog, Suricata JSON and Windows XML events; the self-tests reproduce it. The Windows
+script, including the new hub export and PE analysis, passes a full syntax parse but has not been executed on
+Windows yet: test it on a domain controller, an IIS server and a SQL Server host before wide use. Please report
+issues through GitHub.
 
 ## Author
 

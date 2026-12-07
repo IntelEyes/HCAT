@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0 (2026-12-07)
+
+- **HCAT Hub** (`hub/`): standalone or centralised correlation of many hosts with network and SIEM data.
+  - Ingest: HCAT archives, nfdump CSV, Zeek, Suricata, FortiGate, Palo Alto, Cisco ASA/FTD, pfSense, Squid, BIND and
+    Windows DNS logs, Windows events (EVTX or XML), Sysmon, ECS/Elastic and generic JSON; live NetFlow v5/v9/IPFIX and
+    syslog collectors; Elasticsearch and Splunk pulls.
+  - Analysis: compromised and suspicious hosts, attacker infrastructure, lateral movement links, infection order and
+    patient zero, attack paths, compromised accounts, beaconing, exfiltration, tunnels, DNS anomalies, persistence
+    inventory, initial access ranking, root cause analysis (five whys, CSF 2.0 gaps), NIST SP 800-61r3 response plan,
+    SP 800-86 forensic record with chain of custody. Every conclusion carries reasoning and evidence references.
+  - Reports: interactive HTML with summary and detailed views, PDF, CSV exports, SVG graphs (attack graph, paths,
+    swimlane timeline, kill chain phases, heatmap, charts) and JSON.
+  - Dashboard: token-protected web server with uploads, automatic re-analysis and optional HTTPS.
+  - Optional online enrichment (off by default; public IPs and hashes only).
+- Host scripts: structured hub exports, file dossiers with static analysis and execution evidence, optional
+  neutralised sample collection (`-CollectSamples` / `-s`) and optional upload (`-UploadUrl` / `-u`).
+- Host scripts no longer report their own earlier output folders or HCAT Hub files as indicators.
+
 ## 1.0 (2026-12-07)
 
 First public release.

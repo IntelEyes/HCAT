@@ -23,8 +23,10 @@ ioc_desc() { IOCV="$1" awk -F, 'NR>1 && tolower($2)==tolower(ENVIRON["IOCV"]) {s
 ioc_sev()  { local v; v=$(IOCV="$1" awk -F, 'NR>1 && tolower($2)==tolower(ENVIRON["IOCV"]) {print $3; exit}' "$IOCDIR/iocs.csv"); echo "${v:-HIGH}"; }
 SELF="$(readlink -f "$0" 2>/dev/null)"; SELFIOC="$(readlink -f "$IOCFILE" 2>/dev/null)"
 # True for copies of this tool or indicator lists, so the sweep does not report itself
+HCA_OUT_RE='/HCA_[^/]+_[0-9]{8}T[0-9]{6}Z(/|\.tar\.gz$|\.zip$)|/hcat_hub/[a-z_]+\.py$|/samples/[0-9a-f]{64}\.bin$|/(incoming|collected|samples|reports)/.*HCA_'
 is_self() { local f; f=$(readlink -f "$1" 2>/dev/null); [[ "$f" == "$SELF" || ( -n "$SELFIOC" && "$f" == "$SELFIOC" ) || "$f" == "$OUT"* ]] && return 0
-  head -c 4096 "$1" 2>/dev/null | grep -qaE 'Host Compromise Assessment \(HCA\)|^type,value,severity,description'; }
+  [[ "$f" =~ $HCA_OUT_RE ]] && return 0
+  head -c 4096 "$1" 2>/dev/null | grep -qaE 'Host Compromise Assessment \(HCA\)|^type,value,severity,description|HCAT Hub|Static file analysis for HCAT'; }
 ip2int() { local IFS=.; set -- $1; echo $(( ($1<<24) + ($2<<16) + ($3<<8) + $4 )); }
 # Prints the matching IOC value if the IP is a listed address or inside a listed range
 ioc_ip_match() {
