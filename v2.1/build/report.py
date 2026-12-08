@@ -299,7 +299,7 @@ corr_rows = [{"id": c["id"], "product": c["product"], "vulnerable": "yes" if c["
 TEMP_ROOTS = ("/tmp/", "/var/tmp/", "/dev/shm/", "/run/shm/", "/mnt/", "/media/", "/root/", "/srv/", "/opt/")
 PATH_RE = re.compile(r"(?<![\w.])(/(?:[\w.@+~-]+/)*[\w.@+~-]+)")
 GENERIC_PATHS = re.compile(r"^/(etc/(passwd|shadow|group|gshadow)|proc|sys|dev/null)$")
-SYSTEM_PATHS = re.compile(r"^/(usr/)?(s?bin|lib(32|64|exec)?)/|^/etc/(hosts|resolv\.conf|ssh/sshd_config|pam\.d)$|^/(bin|usr)$")
+SYSTEM_PATHS = re.compile(r"^/(usr/)?(s?bin|lib(32|64|exec)?)/|^/etc/(resolv\.conf|pam\.d)$|^/(bin|usr)$")
 def entity_keys(f):
     keys = set()
     d = f["detail"]
@@ -314,7 +314,7 @@ def entity_keys(f):
         if GENERIC_PATHS.match(p):
             keys.add("accounts")
             continue
-        if SYSTEM_PATHS.match(p) and not f["check"].startswith("Known IOC"):
+        if SYSTEM_PATHS.match(p) and not re.search(r"^Known IOC|differs from its package|binary changed|ELF program|Hidden executable", f["check"]):
             continue
         parts = p.strip("/").split("/")
         root = "/" + parts[0] + "/"

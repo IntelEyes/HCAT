@@ -36,7 +36,7 @@ grep -aE 'password changed for|chpasswd|usermod\[|useradd\[|userdel\[|chage\[|CO
     else if (match($0, /(change|add|delete) user .[^ ,]+/)) { a=substr($0, RSTART, RLENGTH); sub(/.* user ./, "", a); gsub(/[^A-Za-z0-9._-]/, "", a); acct=a }
     else if (match($0, /new user: name=[^ ,]+/)) { acct=substr($0, RSTART+15, RLENGTH-15) }
     else if (match($0, /COMMAND=[^ ]+ +[^ ]+/)) { a=substr($0, RSTART, RLENGTH); n=split(a, p, " "); acct=p[n] }
-    if (acct == "") acct="(unknown)"; gsub(/[,'"'"']/, "", acct); print acct "\t" $1 "\t" $0 }' > "$RAW/account-changes-by-account.tsv"
+    if (acct == "") acct="(unknown)"; gsub(/[,'"'"']/, "", acct); ts=($1 ~ /^[0-9][0-9][0-9][0-9]-/) ? $1 : $1 " " $2 " " $3; print acct "\t" ts "\t" $0 }' > "$RAW/account-changes-by-account.tsv"
 cut -f1 "$RAW/account-changes-by-account.tsv" | sort | uniq -c | sort -rn | head -20 | while read -r n acct; do
   first=$(awk -F'\t' -v a="$acct" '$1==a {print $2}' "$RAW/account-changes-by-account.tsv" | sort | head -1)
   last=$(awk -F'\t' -v a="$acct" '$1==a {print $2}' "$RAW/account-changes-by-account.tsv" | sort | tail -1)

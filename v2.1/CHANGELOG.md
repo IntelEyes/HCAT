@@ -27,6 +27,13 @@ False positives and context, from field feedback on a Proxmox VE node:
   is ignored; temp-folder scripts are HIGH only when changed inside the window and show the matching pattern;
   runit `.meta` folders are no longer reported as hidden.
 - HCAT Hub recognises the new account and lockout findings when listing compromised accounts.
+- Offline mode `hca-offline.sh` for servers nobody can log in to: run from rescue media against a read-only mounted
+  disk, never executing the examined system's programs. Linux: accounts and lockout, persistence, offline package
+  integrity from dpkg checksums (rpm --root where available), temp and hidden executables, IOC name, hash and string
+  sweeps, auth logs and journal, wtmp, shell histories, web logs, Proxmox cluster configuration read from
+  config.db. Windows volumes: built-in registry hive reader (services, Run keys, Winlogon, computer name), SAM local
+  accounts (locked, disabled, password set times), scheduled tasks, startup folders, new executables, IOC sweeps,
+  Prefetch list, and event logs copied for HCAT Hub (which now parses them from archives).
 
 ## 2.0 (2026-12-07)
 

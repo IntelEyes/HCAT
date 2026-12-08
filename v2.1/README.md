@@ -62,6 +62,11 @@ Every run now also writes `raw/hub/` (host facts, logons, events, connections, p
 inferred purpose with reasoning, and execution evidence from Prefetch, BAM, Sysmon/4688, auditd, running processes,
 shell history and persistence references).
 
+**Locked out of a server?** Boot it (or a copy of a VM disk) from rescue media, mount its disk read-only and run
+`sudo bash hca-offline.sh -R /mnt/target -e "<time it went down>" -o /media/usb`. Offline mode reads Linux roots and
+Windows volumes (registry hives, SAM accounts, tasks, services, Run keys, event logs for the hub) without running
+anything from the examined system. Step-by-step: field guide section 5.6.
+
 **Many hosts:** deploy from HCAT Hub (next section). The v1 merger `hca-merge.py` is still included.
 
 ## Deploying across the estate
@@ -205,6 +210,7 @@ Types: `ip`, `cidr`, `domain`, `sha256`, `name` (regex on full path), `string` (
 |---|---|
 | `Run-HCA.cmd`, `hca-windows.ps1`, `Sign-HCA.ps1` | Windows launcher, assessment script, signing helper |
 | `Deploy-HCA.ps1` | Windows fleet deployment over WinRM or SMB, with upload to HCAT Hub |
+| `hca-offline.sh` | Offline (dead-box) assessment of a mounted Linux or Windows disk from rescue media |
 | `run-hca.sh`, `hca-linux.sh` | Linux launcher and assessment script |
 | `hca-iocs.csv` | Built-in indicator set (editable copy) |
 | `hca-merge.py` | Fleet merger (v1) |

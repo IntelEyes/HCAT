@@ -360,7 +360,7 @@ MYIPS=" $(hostname -I 2>/dev/null) "; MYNAMES=" $(hostname 2>/dev/null) $(hostna
 grep -vE '^\s*(#|$)|localhost|ip6-|^\s*(127\.|::1|fe00|ff0)' /etc/hosts 2>/dev/null | head -40 | while read -r l; do
   ip=$(echo "$l" | awk '{print $1}'); nm=$(echo "$l" | awk '{print $2}')
   if ! [[ "$ip" =~ ^[0-9a-fA-F:.]+$ ]] || [[ -z "$nm" ]]; then
-    finding "MEDIUM" "Network" "Malformed hosts file line" "'$l' is not an address-to-name entry. This usually comes from a scripted edit that went wrong (for example a sed or ed insert); check who edited /etc/hosts and when." "raw/hosts.txt"
+    finding "MEDIUM" "Network" "Malformed hosts file line" "'$l' in /etc/hosts is not an address-to-name entry. This usually comes from a scripted edit that went wrong (for example a sed or ed insert); check who edited /etc/hosts and when." "raw/hosts.txt"
   elif [[ "$MYIPS" == *" $ip "* || "$MYNAMES" == *" $nm "* ]]; then continue
   else finding "LOW" "Network" "Custom hosts file entry" "$l" "raw/hosts.txt"; fi
 done

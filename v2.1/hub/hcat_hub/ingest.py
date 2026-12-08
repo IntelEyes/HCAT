@@ -141,6 +141,25 @@ def ingest_host_archive(store, path):
             if len(p) >= 3:
                 ev.append({"ts": "", "host": name, "source": "host:ssh-accepted", "kind": "logon", "src_ip": p[2], "dst_ip": None, "dst_port": 22,
                            "usr": p[1], "process": "sshd", "detail": "ssh %s x%s" % (p[3] if len(p) > 3 else "", p[0]), "severity": None})
+    # Event logs copied by the offline (dead-box) script
+    evx = ar.glob("raw/evtx/", ".evtx")
+    if evx:
+        import tempfile
+        for rel in evx:
+            with tempfile.NamedTemporaryFile(suffix=".evtx", delete=False) as tf:
+                tf.write(ar.read(rel))
+            try:
+                for table, row in evtx_file(tf.name, "host:" + rel.split("/")[-1]):
+                    if table == "events":
+                        row["host"] = row.get("host") or name
+                        ev.append(row)
+                    else:
+                        store.insert(table, [row])
+            except Exception as ex:
+                ev.append({"ts": "", "host": name, "source": "hub", "kind": "note", "src_ip": None, "dst_ip": None, "dst_port": None, "usr": None,
+                           "process": None, "detail": "event log %s not parsed: %s" % (rel, ex), "severity": None})
+            finally:
+                os.unlink(tf.name)
     store.insert("events", ev)
     store.insert("flows", [{"ts": e["ts"], "te": "", "src": e["src_ip"], "dst": e["dst_ip"], "sport": None, "dport": toint(e["dst_port"]), "proto": "tcp", "bytes": 0,
                             "pkts": None, "action": "host-observed", "source": "host:%s:%s" % (name, e["source"][5:])} for e in ev if e.get("kind") == "net_conn" and e.get("src_ip") and e.get("dst_ip")])

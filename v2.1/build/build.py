@@ -56,3 +56,22 @@ assert '@@' not in win, [l for l in win.split('\n') if '@@' in l][:3]
 open(OUTDIR + '/hca-windows.ps1','w',newline='\r\n').write(win)
 open(OUTDIR + '/hca-iocs.csv','w').write(iocs+'\n')
 print('built', len(lin.splitlines()), 'linux lines;', len(win.splitlines()), 'windows lines')
+
+# ---------------------------------------------------------------- offline (dead-box) script
+import re as _re2
+_tpl = open('hca-linux.template.sh').read()
+def _var(name):
+    m = _re2.search(r"^%s='(.*)'$" % name, _tpl, _re2.M)
+    assert m, name
+    return m.group(1)
+off = open('hca-offline.template.sh').read()
+for v in ('TOOL_RE', 'CMD_RE', 'HIST_RE', 'SUSP_RE'):
+    off = off.replace('@@%s@@' % v, _var(v))
+off = off.replace('@@IOC_LOADER@@', open('linux_chunk_ioc_loader.sh').read().replace('@@IOCS@@', iocs))
+offpy = open('offline_helper.py').read()
+assert 'HCA_OFFPY' not in offpy
+off = off.replace('@@OFFPY@@', offpy)
+off = off.replace('@@REPORT@@', open('linux_chunk_report.sh').read().replace('@@REPORTPY@@', rp))
+assert '@@' not in off.replace("'@@", "")
+open(OUTDIR + '/hca-offline.sh', 'w').write(off); os.chmod(OUTDIR + '/hca-offline.sh', 0o755)
+print('built offline script: %d lines' % off.count('\n'))

@@ -24,7 +24,7 @@ import subprocess
 import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-FILES = ["Run-HCA.cmd", "hca-windows.ps1", "run-hca.sh", "hca-linux.sh", "hca-iocs.csv", "Sign-HCA.ps1", "Deploy-HCA.ps1"]
+FILES = ["Run-HCA.cmd", "hca-windows.ps1", "run-hca.sh", "hca-linux.sh", "hca-offline.sh", "hca-iocs.csv", "Sign-HCA.ps1", "Deploy-HCA.ps1"]
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._:\-\[\]]+$")
 
 

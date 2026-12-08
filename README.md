@@ -22,6 +22,7 @@ HCAT Hub, native deployment, and the 2.1 accuracy and context fixes.
 | Windows host | `v2.1/Run-HCA.cmd` (as administrator) | `v1.0/Run-HCA.cmd` |
 | Linux/Unix host | `sudo sh v2.1/run-hca.sh` | `sudo sh v1.0/run-hca.sh` |
 | Many Windows hosts | `v2.1/Deploy-HCA.ps1` | not available |
+| Server nobody can log in to | `v2.1/hca-offline.sh` from rescue media | not available |
 | Many Linux hosts, correlation, dashboard | `python3 v2.1/hub/hcat-hub.py` | `v1.0/hca-merge.py` (ranked list only) |
 | Field guide | `v2.1/docs/HCAT-v2.1-Field-Guide.docx` | `v1.0/docs/HCAT-v1.0-Field-Guide.docx` |
 
@@ -38,6 +39,7 @@ so results from the two releases can always be told apart.
   single-check items are shown separately as unconfirmed. A **What happened, in order** section groups the threads
   into episodes in host local time.
 - New **administrator lockout** checks (ATT&CK T1531) and **hypervisor** checks (Proxmox VE, Hyper-V).
+- **Offline mode** (`hca-offline.sh`) for locked-out servers: examine a read-only mounted disk from rescue media.
 - Context-aware checks: kernel taint explained by module, distribution backports for CVE-2024-6387, malformed hosts
   lines, system tools at high CPU. Details: [`v2.1/CHANGELOG.md`](v2.1/CHANGELOG.md).
 
