@@ -8,24 +8,38 @@ folder, not files from both.
 
 | Folder | Release | Use it when | Status |
 |---|---|---|---|
-| [`v2.0/`](v2.0) | **Current** (December 2026) | You are assessing more than one host, want network data (NetFlow, firewall, DNS, SIEM) correlated with host results, need attack paths, timelines, root cause and a response plan, or want to deploy across many hosts from one place | Linux script and HCAT Hub tested; Windows script syntax-checked, test on a non-critical server first |
+| [`v2.1/`](v2.1) | **Current** (8 December 2026) | Everyone. Same as v2.0 plus far fewer false positives (HCAT never reports its own files), findings grouped into incident threads with confidence, an ordered story of what happened, administrator lockout checks and hypervisor (Proxmox, Hyper-V) checks | Linux script and HCAT Hub tested; Windows script syntax-checked, test on a non-critical server first |
+| [`v2.0/`](v2.0) | Superseded by v2.1 (7 December 2026) | Kept unchanged for reference. It can report files from HCAT's own folders as indicators; use v2.1 instead | As v2.1 |
 | [`v1.0/`](v1.0) | First release (December 2026), kept unchanged | You only need the single-host scripts exactly as first published | Linux tested; Windows syntax-checked |
 
-**New users: use [`v2.0/`](v2.0).** It contains everything in v1.0 (same checks and indicators, improved)
-plus HCAT Hub and native deployment.
+**Use [`v2.1/`](v2.1).** It contains everything in v1.0 and v2.0 (same checks and indicators, improved),
+HCAT Hub, native deployment, and the 2.1 accuracy and context fixes.
 
 ## Which file do I run?
 
-| Task | v2.0 | v1.0 |
+| Task | v2.1 (use this) | v1.0 |
 |---|---|---|
-| Windows host | `v2.0/Run-HCA.cmd` (as administrator) | `v1.0/Run-HCA.cmd` |
-| Linux/Unix host | `sudo sh v2.0/run-hca.sh` | `sudo sh v1.0/run-hca.sh` |
-| Many Windows hosts | `v2.0/Deploy-HCA.ps1` | not available |
-| Many Linux hosts, correlation, dashboard | `python3 v2.0/hub/hcat-hub.py` | `v1.0/hca-merge.py` (ranked list only) |
-| Field guide | `v2.0/docs/HCAT-v2.0-Field-Guide.docx` | `v1.0/docs/HCAT-v1.0-Field-Guide.docx` |
+| Windows host | `v2.1/Run-HCA.cmd` (as administrator) | `v1.0/Run-HCA.cmd` |
+| Linux/Unix host | `sudo sh v2.1/run-hca.sh` | `sudo sh v1.0/run-hca.sh` |
+| Many Windows hosts | `v2.1/Deploy-HCA.ps1` | not available |
+| Many Linux hosts, correlation, dashboard | `python3 v2.1/hub/hcat-hub.py` | `v1.0/hca-merge.py` (ranked list only) |
+| Field guide | `v2.1/docs/HCAT-v2.1-Field-Guide.docx` | `v1.0/docs/HCAT-v1.0-Field-Guide.docx` |
 
-Every script prints its version when it starts and records it in every report (`HCA v1.0` or `HCA v2.0`),
+v2.0 is laid out the same way as v2.1 if you need it.
+
+Every script prints its version when it starts and records it in every report (`HCA v1.0`, `v2.0` or `v2.1`),
 so results from the two releases can always be told apart.
+
+## What changed in v2.1
+
+- HCAT no longer reports its own files: every copy of the toolkit, hub cases and earlier output are found at start-up,
+  listed in `raw/excluded-hcat-copies.txt` and skipped by every check.
+- Findings about the same artefact, account or address become one **incident thread** with a confidence level;
+  single-check items are shown separately as unconfirmed. A **What happened, in order** section groups the threads
+  into episodes in host local time.
+- New **administrator lockout** checks (ATT&CK T1531) and **hypervisor** checks (Proxmox VE, Hyper-V).
+- Context-aware checks: kernel taint explained by module, distribution backports for CVE-2024-6387, malformed hosts
+  lines, system tools at high CPU. Details: [`v2.1/CHANGELOG.md`](v2.1/CHANGELOG.md).
 
 ## What changed in v2.0
 

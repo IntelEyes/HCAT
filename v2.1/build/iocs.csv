@@ -1,0 +1,110 @@
+type,value,severity,description
+cidr,11.125.64.0/24,HIGH,Attacker exploitation block (GeoServer CVE-2024-36401 RCE and web shell operation)
+ip,11.125.64.66,HIGH,Primary exploit and C2 operator IP
+ip,11.125.64.67,HIGH,Attacker exploitation IP
+ip,11.125.64.70,HIGH,Attacker exploitation IP
+ip,11.125.64.89,HIGH,Attacker exploitation IP
+ip,11.125.64.100,HIGH,Attacker exploitation IP
+ip,11.125.64.101,HIGH,Attacker exploitation IP
+ip,11.125.64.105,HIGH,Attacker exploitation IP
+ip,11.125.64.109,HIGH,Attacker exploitation IP
+ip,35.252.138.239,HIGH,Tomcat Manager abuse and JSP web shell operator
+ip,85.199.255.94,HIGH,Secondary web shell operator
+ip,114.130.118.79,HIGH,External root SSH login attempts
+ip,100.77.87.47,HIGH,Attacker Tailscale overlay address used for root SSH
+ip,100.85.12.93,HIGH,Attacker Tailscale overlay address used for root SSH
+ip,100.96.245.85,HIGH,Attacker Tailscale overlay address used for root SSH
+ip,100.114.60.100,HIGH,Attacker Tailscale overlay address used for root SSH
+ip,100.112.33.61,HIGH,Attacker Tailscale overlay address used for root SSH
+domain,rajshahiboards.com,HIGH,HTTPS C2 server for Go implants (likely compromised third-party site)
+sha256,0a6dcb03f506b9f607b647e70d087bedfbfa555fdd135a0e15b250ba5c6f3c00,HIGH,tailsockssh-linux-amd64 (Rust Tailscale + SOCKS5 + SSH implant)
+sha256,d6a011cbd970e188ac3955fb43bafa3851a6356ad3d98b66edb36aea285f442c,HIGH,tailsockssh-linux-amd64-glibc212
+sha256,411c2c1e9ae5d49c7e624c904d0047afbc4c468050dfcf0d9b420ed4c5fd0446,HIGH,tailsockssh-linux-amd64-musl
+sha256,e788362d5b7fbde5bd8918a57de612956bc2095e0b6ecfd3573e3a45798214d4,HIGH,tailsockssh-linux-arm64
+sha256,27b2887d979ff03685984d8d8a559fe84002180aad2de48307055d4712d55383,HIGH,tailsockssh-linux-armv7
+sha256,6bb048414d921fc995b567f363afd465048c9bf65130d7f88d82de9d63f17fcb,HIGH,tailsockssh-windows-amd64.exe
+sha256,06f0d6582d75048ace24663dd172c2f51c66cbc7a770f8a86fa4659a16812d29,HIGH,Go C2 and SOCKS5 implant (seen as /etc/udev/udevd)
+sha256,dd43136b3f9623e1b5bf4b3485246c8a49cfc7bdbad63eab921521bca6997795,HIGH,Go C2 and SOCKS5 implant (seen as /etc/maven/mavened)
+sha256,6071d30d51c87337e32faa8deaf9552e256907b704d8cd41629d425be0610a16,HIGH,Go C2 and SOCKS5 implant (seen as /dev/shm/mdadm-event)
+sha256,de039be54c7a2c280d4de493dadb239a44fce59f9b15f7ebc4345e4828f8e002,HIGH,Rogue nginx reverse proxy run from /tmp
+sha256,7581175bac26f2b6367a9783417a276f2199e7cc03c10b88359efe4200b899e1,HIGH,rogue_master.py Python listener
+sha256,ae798d0d3e1d0564d2c3fc40b1859a3a7d52395e95b6192ecf681645bc18ab2e,HIGH,Perl SOCKS5 proxy script
+name,(^|[/\\])[^/\\]*xstar[^/\\]*$,HIGH,Campaign marker 'xstar' in file name (web shells, sudoers, cron, tasks, loot)
+name,tailsockssh,HIGH,tailsockssh tunnel implant or watchdog
+name,(^|[/\\])tail_?kit([/\\]|$),HIGH,tailsockssh staging directory
+name,pam_tunecheck\.so$,HIGH,Backdoored PAM module
+name,(^|[/\\])(pkexp[0-9]*|pwnkit[^/\\]*|pwnfix\.so|\.mkpwn\.sh)$,HIGH,PwnKit (CVE-2021-4034) exploit artefacts
+name,(^|[/\\])\.?[a-z0-9]*socks5\.pl$,HIGH,Perl SOCKS5 proxy script
+name,(^|[/\\])rogue_master\.py$,HIGH,Python listener used as relay
+name,(^|[/\\])mdadm-event$,HIGH,Go implant disguised as mdadm helper
+name,^/etc/(udev/udevd|maven/mavened)$,HIGH,Go implant disguised as system daemon inside /etc
+name,(^|[/\\])fscan[^/\\]*$,HIGH,fscan internal network scanner
+name,(^|[/\\])(ntlmrelayx\.py|Responder\.py|smbexec\.py|wmiexec\.py|secretsdump\.py|atexec\.py|psexec\.py|dcomexec\.py)$,HIGH,Impacket or Responder offensive tooling
+name,(^|[/\\])\.winhosts\.txt$,HIGH,Target list for NTLM relay
+name,(^|[/\\])(OraProbe\.class|ora_dump|\.ora19)$,HIGH,Database dumping tooling
+name,(^|[/\\])\.cs_ss\.png$,HIGH,Implant screenshot capture file
+name,(^|[/\\])vantage_info\.sh$,HIGH,Attacker host profiling script
+name,(^|[/\\])[a-z0-9]+_poc\.jsp$,HIGH,JSP web shell naming pattern used by operator
+name,(^|[/\\])(tailsockssh\.(out|err)|alive\.txt|db1\.txt|dblist[^/\\]*\.bat|sqlh\.bat|sweep2?\.ps1|ports2\.ps1)$,MEDIUM,Windows staging and recon artefacts (check context)
+string,tailsockssh,HIGH,Tunnel implant name in file content
+string,tailscale-rs,HIGH,Embedded Rust Tailscale client used by implant
+string,xstar_seo_ua,HIGH,SEO cloaking map variable
+string,xstar-privesc,HIGH,Privilege escalation marker string
+string,xstar-2546-planted,HIGH,Attacker SSH key comment
+string,AAAAC3NzaC1lZDI1NTE5AAAAIJXfJMVIUMR7nYCFsoKeIrvvzKyACAPI49frKr2/FMtt,HIGH,Attacker SSH public key
+string,@xstar.local,HIGH,Rogue application accounts created by operator
+string,rajshahiboards.com,HIGH,C2 domain in file content
+string,tskey-auth-kbJtFo3rZw11CNTRL,HIGH,Attacker Tailscale auth key
+string,tskey-auth-ky5kWX6KLN11CNTRL,HIGH,Attacker Tailscale auth key
+string,tskey-auth-kk3ArfnsY211CNTRL,HIGH,Attacker Tailscale auth key
+string,destreza.nyk@gmail.com,HIGH,Operator account seen running an AI coding agent on a compromised server
+string,ramim121-gmail.com,HIGH,Operator Tailscale identity
+string,ctdnewpass-github,HIGH,Operator Tailscale identity
+string,$2y$10$enzA1ecdZXZMwqqn.0n94e0.pnbon0dzFucIPInsC9mWGMfAf9Adq,HIGH,Password hash protecting the JSP file-manager web shell
+string,Konsol Penyelamatan,HIGH,PHP rescue console backdoor title
+string,SOCKS5 proxy started on 127.0.0.1,HIGH,Go implant log string
+string,import -window root /tmp/.cs_ss.png,HIGH,Go implant screenshot command
+string,/api/v1/mail/check_in,MEDIUM,Go implant C2 URI (also seen relayed through compromised web servers)
+string,/api/v1/mail/result,MEDIUM,Go implant C2 URI
+string,/xstar_marker.txt,HIGH,Operator verification marker
+uri,/api/v1/mail/check_in,HIGH,C2 check-in URI
+uri,/api/v1/mail/result,HIGH,C2 result URI
+uri,/api/v1/telemetry,MEDIUM,C2 telemetry URI (confirm the application does not use it)
+uri,/xstar_marker.txt,HIGH,Operator verification marker
+uri,_poc.jsp,HIGH,JSP web shell naming pattern
+task,(^|\\)(task_)?xstar[_a-z0-9]*$,HIGH,Campaign scheduled task names
+service,^(ibvhjBHGMO|BDWsulcfh2|uLvOXUtycE|TPaWxQOUyZ|NjsnepTF1v|FsnWQZiwRX|bfnXSFQJyV|CXZWjoEWPU|YcMDUSEVHR|YVogebiBlZ|BTOBTO)$,HIGH,Impacket smbexec service names seen in campaign (and smbexec default)
+name,(^|[/\\])hexstrike[^/\\]*$,HIGH,HexStrike AI offensive MCP framework (AI agents driving 150+ attack tools)
+name,(^|[/\\])pentestgpt[^/\\]*$,HIGH,PentestGPT AI penetration testing agent
+name,(^|[/\\])pentagi[^/\\]*$,HIGH,PentAGI autonomous AI penetration testing system
+name,(^|[/\\])cai[-_]framework[^/\\]*$,HIGH,CAI cybersecurity AI agent framework
+name,(^|[/\\])villager[-_]?(ai|agent|framework)?$,MEDIUM,Villager AI-driven attack framework (confirm context)
+name,(^|[/\\])(kali|metasploit|msf|nmap|sqlmap|burp|impacket|ghidra|nuclei|pentest)[-_]?mcp[^/\\]*$,HIGH,MCP server exposing offensive tools to an AI agent
+name,(^|[/\\])mcp[-_](server[-_])?(kali|metasploit|nmap|sqlmap|burp|pentest|nuclei)[^/\\]*$,HIGH,MCP server exposing offensive tools to an AI agent
+name,(^|[/\\])artex[^/\\]*$,HIGH,ARTEX agentic offensive framework (Go binary, planner and worker agents)
+name,(^|[/\\])antifox[^/\\]*$,HIGH,AntiFox attack tool built on ARTEX code
+name,(^|[/\\])scopesentry[^/\\]*$,HIGH,ScopeSentry asset scanner linked to ARTEX
+name,(^|[/\\])cyberstrike(ai)?[^/\\]*$,HIGH,CyberStrikeAI agentic attack framework
+name,(^|[/\\])strix([-_]agent)?$,MEDIUM,Strix AI penetration testing agent (confirm context)
+name,(^|[/\\])(hackingbuddygpt|pentestagent|pentest[-_]swarm[-_]ai|pentest[-_]ai[-_]agents|autopentestx?|zen[-_]ai[-_]pentest|deadend[-_]cli|bugtrace[-_]ai|vulnbot|hacksynth|xalgorix|breachweave|redamon|t3mp3st|ai[-_]vapt|boxpwnr|cyber[-_]autoagent|guardian[-_]cli|dark[-_]moon)[^/\\]*$,HIGH,Agentic offensive framework
+name,(^|[/\\])(mcp[-_]kali[-_]server|kali[-_]mcp|metasploitmcp|bloodhound[-_]mcp[^/\\]*|mcp[-_]security[-_]hub|pentest[-_]mcp|mcp[-_]shodan)$,HIGH,MCP server exposing offensive tooling to an AI agent
+string,artex-enrich/1.0,HIGH,ARTEX enrichment user agent
+string,ARTEX_TASK_BUDGET_TOKENS,HIGH,ARTEX configuration variable
+string,ARTEX_INTENT_BUDGET,HIGH,ARTEX configuration variable
+string,ARTEX_NOISE_PROFILE,HIGH,ARTEX configuration variable
+string,ARTEX_LLM_PROVIDER,HIGH,ARTEX configuration variable
+string,search_all_worker_traces,HIGH,ARTEX worker tool name
+string,tomicdd/artex,HIGH,Backdoored ARTEX Docker image
+string,congdonglinux/artex,HIGH,Backdoored ARTEX Docker image
+ua,artex-enrich,HIGH,ARTEX enrichment requests
+ua,Nuclei - Open-source project,MEDIUM,nuclei scanner (used by ARTEX and other agent frameworks)
+ua,Fuzz Faster U Fool,MEDIUM,ffuf fuzzer (used by agent frameworks)
+ua,sqlmap/,HIGH,sqlmap SQL injection tool
+ua,Hello from Palo Alto Networks,LOW,Internet scanner
+ua,zgrab,LOW,Internet scanner
+ua,Nmap Scripting Engine,MEDIUM,nmap scripts
+ua,python-requests/,LOW,Scripted HTTP client (common in agent tooling)
+ua,Go-http-client/,LOW,Go HTTP client (ARTEX and many tools are written in Go)
+ua,dalfox,HIGH,dalfox XSS scanner (used by agent frameworks)
+ua,katana,MEDIUM,katana crawler (used by agent frameworks)
+uri,/api/traffic/ingest,HIGH,ARTEX traffic recording endpoint
